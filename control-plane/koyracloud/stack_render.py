@@ -204,7 +204,7 @@ def render_stack(
         "image": image,
         "environment": web_env,
         "networks": [settings.traefik_network],
-        "deploy": _deploy(1, manifest.cpu, manifest.memory, labels=labels,
+        "deploy": _deploy(manifest.replicas, manifest.cpu, manifest.memory, labels=labels,
                           cpu_reserve=manifest.cpu_reserve,
                           memory_reserve=manifest.memory_reserve),
     }

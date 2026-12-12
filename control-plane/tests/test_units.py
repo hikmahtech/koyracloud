@@ -1352,3 +1352,41 @@ def test_service_logs_hang_with_bytes_and_no_stderr(monkeypatch):
 
     monkeypatch.setattr(docker_ctl.subprocess, "run", hang)
     assert "svc" in docker_ctl.CLIDockerControl().service_logs("svc")
+
+
+def test_parse_manifest_web_replicas():
+    assert parse_manifest("name: app\nstart: y\n").replicas == 1
+    assert parse_manifest("name: app\nstart: y\nreplicas: 2\n").replicas == 2
+    with pytest.raises(Exception):
+        parse_manifest("name: app\nstart: y\nreplicas: 0\n")
+
+
+def test_render_stack_web_replicas_from_manifest():
+    """Issue #112: the web service's count comes from the manifest, so a deploy
+    keeps it instead of resetting a hand-scaled service to 1."""
+    def web(text):
+        stack = render_stack(parse_manifest(text), app_name="app", image="img",
+                             env_overrides={}, secret_values={}, settings=_settings())
+        return stack["services"]["app"]["deploy"]["replicas"]
+    assert web("name: app\nstart: y\n") == 1
+    assert web("name: app\nstart: y\nreplicas: 2\n") == 2
+
+
+def test_service_status_returns_every_task(monkeypatch):
+    """Issue #104: the deploy wait counts new-image tasks in this list against
+    `desired`, so a list capped at 6 could never converge at 7 replicas."""
+    from koyracloud import docker_ctl
+
+    class _R:
+        def __init__(self, out):
+            self.stdout, self.returncode = out, 0
+
+    def fake_run(cmd, **k):
+        if "inspect" in cmd:
+            return _R("8||completed")
+        return _R("".join(f"Running 1 minute ago||Running||||n{i}||img:new\n" for i in range(8)))
+
+    monkeypatch.setattr(docker_ctl.subprocess, "run", fake_run)
+    st = docker_ctl.CLIDockerControl().service_status("koyra-app_app")
+    assert st["desired"] == 8 and st["running"] == 8
+    assert len(st["tasks"]) == 8

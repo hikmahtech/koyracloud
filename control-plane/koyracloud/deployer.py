@@ -659,6 +659,10 @@ class Deployer:
                 redis_url=redis_url,
                 pin_node=pin_node,
             )
+            if manifest.replicas > 1 and (pinned or self.settings.app_node):
+                emit(f"[koyra] warning: replicas: {manifest.replicas} on an app pinned "
+                     "to one node runs every copy on that node; it survives a crashed "
+                     "copy, not a lost node")
             emit("[koyra] image ready; deploying service to swarm", "deploying")
             for line in self.docker.deploy(f"koyra-{app_name}", stack):
                 emit(line)

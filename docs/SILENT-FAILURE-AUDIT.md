@@ -405,7 +405,8 @@ What to do across this group: render the errors the client already receives, and
 Four adjacent findings that fall outside the silent-failure definition:
 
 - **Argument injection in `DeployTrigger.ref`.** `AppCreate.branch` runs `_check_ref` (`schemas.py:31-34`) but `DeployTrigger.ref` is a bare `str | None` (`:88-89`) with no validator. Reproduced: `POST {"ref": "--upload-pack=touch /tmp/pwn"}` returns 201, stored verbatim, handed to the cloner. One-line fix: `_v_ref = field_validator("ref")(_check_ref)`.
-- **`tasks[:6]` truncation** (`docker_ctl.py:161`): a worker with `replicas > 6` can never satisfy `_running_new(st, image) >= desired`, so the deploy times out even though it converged. A false failure, not a silent success.
+- **`tasks[:6]` truncation** (`docker_ctl.py:161`): a worker with `replicas > 6` can never satisfy `_running_new(st, image) >= desired`, so the deploy times out even though it converged. A false failure, not a silent success. Fixed with #112: `service_status` returns every current task.
+- **Hand-scaled web replicas reset on deploy** ([#112](https://github.com/hikmahtech/koyracloud/issues/112)): the web service was rendered with `replicas: 1`, so `docker service scale` lasted until the next deploy, which put it back to 1 with nothing in the log. Fixed: a top-level `replicas:` in the manifest sets the count.
 - **CI leaves the private key on the runner.** If the ssh step fails, `rm -f ~/.ssh/swarm_key` never runs (no `if: always()`).
 - **`scheduler.launch` image resolution** (`scheduler.py:79-83`) picks the highest-id `BuiltImage` matching the live commit prefix, which can differ from the live deploy's `args_hash` if the same commit was built twice with different build args.
 

@@ -584,3 +584,31 @@ def test_is_in_flight_respects_build_timeout(env):
         assert is_in_flight(s.get(Deploy, fresh), 1800)
         assert not is_in_flight(s.get(Deploy, stale), 1800)
         assert not is_in_flight(s.get(Deploy, done), 1800)
+
+
+def test_deploy_warns_when_a_pinned_app_asks_for_more_copies(env):
+    """Every copy of a pinned app lands on the one node: say so in the log."""
+    with env["db"].session() as s:
+        app = App(name="pinned2", repo_url="https://github.com/o/r", branch="main",
+                  owner_login="tester", subdomain_token="pin456")
+        s.add(app)
+        s.flush()
+        s.add(AppPin(app_id=app.id))
+        dep = Deploy(app_id=app.id, ref="main", status="pending")
+        s.add(dep)
+        s.commit()
+        deploy_id = dep.id
+
+    deployer = Deployer(settings=env["settings"], docker=env["docker"],
+                        crypto=env["crypto"],
+                        cloner=make_fake_cloner("name: pinned2\nruntime: python\n"
+                                                "start: uvicorn app:app\nport: 8000\n"
+                                                "replicas: 2\n"),
+                        redis_admin=env["redis_admin"])
+    deployer.run_deploy(env["db"], deploy_id)
+
+    with env["db"].session() as s:
+        d = s.get(Deploy, deploy_id)
+        assert "warning: replicas: 2 on an app pinned" in d.log
+    _, stack = env["docker"].deployed[-1]
+    assert stack["services"]["pinned2"]["deploy"]["replicas"] == 2
