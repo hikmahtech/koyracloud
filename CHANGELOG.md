@@ -10,8 +10,8 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 - **Web replicas in the manifest** — a top-level `replicas:` (default 1) sets how many copies of
   the web process run. Before, the web service was always rendered with 1, so a count set with
   `docker service scale` lasted only until the next deploy (#112). Each copy runs `predeploy` at
-  start. A pinned app with more than one copy gets a warning in the deploy log: every copy runs on
-  the pinned node.
+  start, and the deploy waits longer for more copies, as they are replaced one at a time. A pinned
+  app refuses more than one copy: it keeps its data on one node.
 
 ### Fixed
 

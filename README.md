@@ -62,7 +62,7 @@ secrets: [SECRET_KEY]          # values set in the UI, injected at build + run
 Set `replicas:` here, not with `docker service scale`: every deploy renders the whole
 service, so a hand-set count goes back to this one. Each copy runs `predeploy` when it
 starts, so with more than one copy those commands must be safe to run twice at once.
-A pinned app runs every copy on its one node.
+A pinned app keeps its data on one node, so it refuses more than one copy.
 
 **Bring your own Dockerfile.** Set `runtime: dockerfile` (or `dockerfile: path/to/Dockerfile`)
 and koyracloud builds your image as-is and runs it as a managed service — you still
