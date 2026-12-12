@@ -531,6 +531,15 @@ class Deployer:
                 emit("[koyra] no manifest found; repo looks static → runtime: static")
             emit(f"[koyra] manifest ok: {manifest.name} (runtime={manifest.runtime})"
                  + (f" from {manifest_path}" if manifest_path else ""))
+            # A pinned app is pinned because it keeps state on its node. More
+            # than one copy would spread over nodes on its first deploy, then
+            # all move to whichever node got recorded: refuse it before
+            # spending a build on it.
+            if manifest.replicas > 1 and pinned:
+                raise RuntimeError(
+                    f"replicas: {manifest.replicas} on a pinned app — a pinned app "
+                    "keeps its data on one node and runs one copy. Set replicas: 1, "
+                    "or unpin the app.")
 
             # Build context: the repo root, or a subdirectory for monorepo apps
             # (manifest.root). The Dockerfile path and any generated Dockerfile are
@@ -662,14 +671,6 @@ class Deployer:
                 redis_url=redis_url,
                 pin_node=pin_node,
             )
-            # A pinned app is pinned because it keeps state on its node. More
-            # than one copy would spread over nodes on its first deploy, then
-            # all move to whichever node got recorded: refuse it outright.
-            if manifest.replicas > 1 and pinned:
-                raise RuntimeError(
-                    f"replicas: {manifest.replicas} on a pinned app — a pinned app "
-                    "keeps its data on one node and runs one copy. Set replicas: 1, "
-                    "or unpin the app.")
             if manifest.replicas > 1 and self.settings.app_node:
                 emit(f"[koyra] warning: every app on this instance is placed on node "
                      f"{self.settings.app_node}, so all {manifest.replicas} copies run "

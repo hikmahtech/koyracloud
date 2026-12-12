@@ -136,6 +136,7 @@ secrets:
                   <Field name="memory">Memory limit for the web service, e.g. <span className="mono">256M</span>. Falls back to the instance default.</Field>
                   <Field name="cpu_reserve / memory_reserve">What swarm sets aside for the web service on its node, e.g. <span className="mono">"0.25"</span> / <span className="mono">384M</span>, so the scheduler counts it when placing apps. None when blank.</Field>
                   <Field name="healthcheck">HTTP path probed for liveness, e.g. <span className="mono">/health</span>. The probe execs <span className="mono">python3</span> <i>inside your container</i> — with your own Dockerfile, an image without <span className="mono">python3</span> builds and starts fine, then swarm kills it when the probe fails (Alpine: <span className="mono">RUN apk add --no-cache python3</span>, or omit the field).</Field>
+                  <Field name="replicas">Copies of the web process, default <span className="mono">1</span>. Set it here, not with <span className="mono">docker service scale</span>: every deploy resets the count to this value. Swarm spreads the copies over nodes when it can; if the instance places every app on one node, they all run there and survive a crashed copy but not a lost node. Requests go to any copy, with no sticky sessions, so keep sessions and other shared state in Redis or the database, not in process memory. With the built-in runtimes each copy runs <span className="mono">predeploy</span> when it starts, so those commands must be safe to run twice at once. With an NFS server the copies share their <span className="mono">persist</span> directories (keep a SQLite file there to one copy); without one, each node keeps its own. A pinned app refuses more than one copy.</Field>
                   <Field name="env">Non-secret environment defaults baked into the deploy.</Field>
                   <Field name="secrets">Names of secrets to inject at deploy. Set their values in the UI — never commit them.</Field>
                   <Field name="redis"><span className="mono">true</span> provisions a scoped Redis and injects <span className="mono">REDIS_URL</span>. Namespace keys + channels as <span className="mono">&lt;name&gt;:</span> (see below).</Field>
@@ -296,6 +297,10 @@ CNAME  _acme-challenge.yourdomain   <shown in the Domains tab>`}</Code>
               it on the one node it's already running on. It takes effect on the app's <b>next deploy</b> — it
               won't move or restart a container that's already running, so redeploy the app to enforce it
               immediately.
+            </p>
+            <p className="text-[var(--color-muted)] mt-3">
+              A pinned app runs one copy. A deploy with <span className="mono">replicas</span> above 1 fails
+              before it builds, because the data on its node can't be shared with copies on other nodes.
             </p>
           </Section>
 
