@@ -389,7 +389,10 @@ class Deployer:
         services = [f"koyra-{app_name}_{app_name}"] + [
             f"koyra-{app_name}_{worker_service_name(app_name, w.name)}"
             for w in manifest.workers]
-        deadline = time.monotonic() + self.settings.deploy_converge_timeout
+        # Copies are replaced one at a time (parallelism 1, start-first), each
+        # allowed the full start period, so the wait grows with the copy count.
+        copies = max([manifest.replicas] + [w.replicas for w in manifest.workers])
+        deadline = time.monotonic() + self.settings.deploy_converge_timeout * copies
         last_err: dict[str, str] = {}
         emitted: set[str] = set()
         saw_updating: set[str] = set()
@@ -659,6 +662,22 @@ class Deployer:
                 redis_url=redis_url,
                 pin_node=pin_node,
             )
+            # A pinned app is pinned because it keeps state on its node. More
+            # than one copy would spread over nodes on its first deploy, then
+            # all move to whichever node got recorded: refuse it outright.
+            if manifest.replicas > 1 and pinned:
+                raise RuntimeError(
+                    f"replicas: {manifest.replicas} on a pinned app — a pinned app "
+                    "keeps its data on one node and runs one copy. Set replicas: 1, "
+                    "or unpin the app.")
+            if manifest.replicas > 1 and self.settings.app_node:
+                emit(f"[koyra] warning: every app on this instance is placed on node "
+                     f"{self.settings.app_node}, so all {manifest.replicas} copies run "
+                     "there; they survive a crashed copy, not a lost node")
+            if manifest.replicas > 1 and manifest.persist and not self.settings.nfs_server:
+                emit("[koyra] warning: no NFS server is set, so each copy keeps its own "
+                     f"local {', '.join(manifest.persist)}; copies on different nodes "
+                     "will not see the same files")
             emit("[koyra] image ready; deploying service to swarm", "deploying")
             for line in self.docker.deploy(f"koyra-{app_name}", stack):
                 emit(line)

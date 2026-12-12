@@ -122,6 +122,10 @@ class Manifest(BaseModel):
     cpu_reserve: str = ""             # e.g. "0.25"
     memory_reserve: str = ""          # e.g. "384M"
     healthcheck: str = ""             # path, e.g. /health
+    # Copies of the web process. Set here, not with `docker service scale`:
+    # every deploy renders the whole service spec, so a hand-set count is
+    # reset to this one (issue #112).
+    replicas: int = 1
     env: dict[str, str] = Field(default_factory=dict)
     secrets: list[str] = Field(default_factory=list)
     # Background work, all run from the same image as the web process.
@@ -167,6 +171,13 @@ class Manifest(BaseModel):
         if dupes:
             raise ValueError(f"duplicate worker/cron name(s): {', '.join(sorted(dupes))}")
         return self
+
+    @field_validator("replicas")
+    @classmethod
+    def _replicas_pos(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("replicas must be >= 1")
+        return v
 
     @field_validator("name")
     @classmethod

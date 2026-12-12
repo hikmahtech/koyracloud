@@ -178,8 +178,12 @@ class CLIDockerControl:
                               "node": node, "image": img})
                 if cur.startswith("Running"):
                     running += 1
+        # Every current task, not a sample: the deploy wait counts this list's
+        # new-image tasks against `desired`, so a cap below the replica count
+        # could never converge (issue #104). It holds desired-Running tasks
+        # only, so its length follows the replica count.
         return {"exists": True, "running": running, "desired": desired_n,
-                "tasks": tasks[:6], "update_state": update_state,
+                "tasks": tasks, "update_state": update_state,
                 "errors": errors[:3]}
 
     def services_overview(self) -> dict:

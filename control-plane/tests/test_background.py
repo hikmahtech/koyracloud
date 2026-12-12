@@ -584,3 +584,61 @@ def test_is_in_flight_respects_build_timeout(env):
         assert is_in_flight(s.get(Deploy, fresh), 1800)
         assert not is_in_flight(s.get(Deploy, stale), 1800)
         assert not is_in_flight(s.get(Deploy, done), 1800)
+
+
+def test_deploy_refuses_more_copies_of_a_pinned_app(env):
+    """A pinned app keeps state on one node: more than one copy fails the deploy."""
+    with env["db"].session() as s:
+        app = App(name="pinned2", repo_url="https://github.com/o/r", branch="main",
+                  owner_login="tester", subdomain_token="pin456")
+        s.add(app)
+        s.flush()
+        s.add(AppPin(app_id=app.id))
+        dep = Deploy(app_id=app.id, ref="main", status="pending")
+        s.add(dep)
+        s.commit()
+        deploy_id = dep.id
+
+    deployer = Deployer(settings=env["settings"], docker=env["docker"],
+                        crypto=env["crypto"],
+                        cloner=make_fake_cloner("name: pinned2\nruntime: python\n"
+                                                "start: uvicorn app:app\nport: 8000\n"
+                                                "replicas: 2\n"),
+                        redis_admin=env["redis_admin"])
+    deployer.run_deploy(env["db"], deploy_id)
+
+    with env["db"].session() as s:
+        d = s.get(Deploy, deploy_id)
+        assert d.status == "failed"
+        assert "replicas: 2 on a pinned app" in d.log
+    assert not any(name == "koyra-pinned2" for name, _ in env["docker"].deployed)
+
+
+def test_deploy_warns_when_the_instance_places_every_app_on_one_node(env):
+    from dataclasses import replace
+    _, deploy_id = _new_app_deploy(env, "spread")
+    deployer = Deployer(settings=replace(env["settings"], app_node="baa"),
+                        docker=env["docker"], crypto=env["crypto"],
+                        cloner=make_fake_cloner("name: spread\nruntime: python\n"
+                                                "start: uvicorn app:app\nport: 8000\n"
+                                                "replicas: 2\n"),
+                        redis_admin=env["redis_admin"])
+    deployer.run_deploy(env["db"], deploy_id)
+    with env["db"].session() as s:
+        d = s.get(Deploy, deploy_id)
+        assert d.status == "live"
+        assert "placed on node baa, so all 2 copies run there" in d.log
+    _, stack = env["docker"].deployed[-1]
+    assert stack["services"]["spread"]["deploy"]["replicas"] == 2
+
+
+def _new_app_deploy(env, name):
+    with env["db"].session() as s:
+        app = App(name=name, repo_url="https://github.com/o/r", branch="main",
+                  owner_login="tester", subdomain_token=f"{name}789")
+        s.add(app)
+        s.flush()
+        dep = Deploy(app_id=app.id, ref="main", status="pending")
+        s.add(dep)
+        s.commit()
+        return app.id, dep.id
