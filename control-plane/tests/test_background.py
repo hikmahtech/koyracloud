@@ -612,6 +612,7 @@ def test_deploy_refuses_more_copies_of_a_pinned_app(env):
         assert d.status == "failed"
         assert "replicas: 2 on a pinned app" in d.log
     assert not any(name == "koyra-pinned2" for name, _ in env["docker"].deployed)
+    assert not any("pinned2" in tag for tag, *_ in env["docker"].builds)  # refused before the build
 
 
 def test_deploy_warns_when_the_instance_places_every_app_on_one_node(env):
