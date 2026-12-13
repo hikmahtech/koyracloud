@@ -5,6 +5,56 @@ to the code. Newest first. Functional changes to the software are in
 [`../CHANGELOG.md`](../CHANGELOG.md); this is the "what did we actually do to
 the live system, and how do we undo it" record.
 
+## 2026-12-12 — Issue #163: missed hourly uptime checks on koyracloud.com
+
+**Why.** The weekly review of 2026-11-16 reported uptime of **98.2% over 168
+hourly checks** (≈3 missed), average response 283 ms, last check up, cert valid
+until 2027-01-08 — with no record of *when* the misses happened or what error
+they returned. This entry documents what could and could not be established,
+so the next weekly review has a baseline
+([issue #163](https://github.com/hikmahtech/koyracloud/issues/163)).
+
+**What the working copy could not do.** The missed hours and errors live in
+a2-product's `site_checks` table (written by its `site_health` monitor), and
+the cause lives in swarm logs on `baa`. Neither is reachable from a repo
+working copy: no Postgres connection info, and `baa` (10.20.0.11) rejects the
+copy's SSH attempts (publickey, no key). From here the site itself probes
+clean (HTTP 200, ~72 ms, 2026-12-12). **The failed hours are therefore not yet
+listed and the cause is not yet confirmed** — acceptance criterion 2's
+fallback ("logs cannot establish it") applies until the steps below are run
+from an authorized operator machine.
+
+**To complete the diagnosis (run on an authorized host):**
+
+1. List the missed hours and their errors:
+   `SELECT at, status, error, ms FROM site_checks WHERE site='koyracloud.com'
+   AND ok=false AND at > now() - interval '14 days';`
+2. Classify each miss by error shape: ConnectError/ConnectTimeout → edge or
+   node unreachable; HTTP 502/503 → no healthy control-plane task; HTTP 5xx
+   from the control plane → app-level.
+3. Correlate each failed hour on the swarm (`docker --context swarm-baa …`):
+   `docker service ps koyracloud_control-plane --no-trunc` (task restarts/rolls),
+   `docker service logs koyracloud_control-plane` and the Traefik service around
+   those windows, node-reboot evidence (`uptime`, `journalctl --list-boots`),
+   homelab-gitops image-roll history, and Grafana blackbox +
+   `up{job="koyracloud"}` history (see `MONITORING.md`).
+
+**Most probable cause (pending the correlation above).** Infrastructure,
+outside the app — almost certainly the known homelab power fault rebooting a
+node, or a brief control-plane task restart. Reasoning: the control plane is a
+single replica pinned to the manager (`deploy/koyracloud-stack.yml:118,121`)
+and its rollouts are `order: start-first` with `failure_action: rollback`
+(:147-149), so a normal deploy never takes the site down; a 283 ms average and
+an up last check argue against app-level 5xx; scattered single-hour misses
+(~3 in 168) match node restarts, which the power fault causes on a schedule
+(see `SILENT-FAILURE-AUDIT.md`). If step 3 instead shows app 5xx, treat it as
+an app bug in `control-plane/koyracloud/app.py`.
+
+**Follow-up.** Post the failed hours + errors (criterion 1) and the named
+cause (criterion 2) in issue #163 once steps 1–3 run. Criterion 3 is satisfied
+by the escape hatch if the cause is documented as outside the app; otherwise
+target ≥99.5% over the next 168 checks.
+
 ## 2026-09-02 — GitHub App sign-in, app members, avri-solva
 
 **Why.** A user's private repo (`FaheemShk/Avri`, app 20) failed to deploy with
