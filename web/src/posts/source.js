@@ -5,7 +5,7 @@ import { POSTS } from "./index.js";
 const TIMEOUT_MS = 8000;
 
 // Map a Payload doc to the site's post shape. Returns null when unusable.
-// Like the a2-content js-index importer, the site shows a single `tag` (tags[0]).
+// Like Content's js-index importer (a2-publishing), the site shows a single `tag` (tags[0]).
 export function mapPayloadDoc(d) {
   if (!d || typeof d.title !== "string" || typeof d.slug !== "string" || typeof d.body !== "string") return null;
   if (!/^[a-z0-9][a-z0-9-]*$/i.test(d.slug)) return null;
