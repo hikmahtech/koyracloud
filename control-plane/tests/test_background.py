@@ -76,9 +76,16 @@ def test_redis_restart_restores_missing_acl_users_only(env):
     before = dict(admin.users)
     assert redisbus.restore_missing_users(db, crypto, admin) == []
     del admin.users["app-two"]                                # wiped by a restart
-    assert [u for u, _ in redisbus.missing_users(db, admin)] == ["app-two"]
+    assert redisbus.missing_users(db, admin) == ["app-two"]
     assert redisbus.restore_missing_users(db, crypto, admin) == ["app-two"]
     assert admin.users == before                              # same password + prefix
+
+
+def test_restore_does_not_revive_an_app_deleted_meanwhile(env, monkeypatch):
+    db, crypto, admin = env["db"], env["crypto"], env["redis_admin"]
+    monkeypatch.setattr(redisbus, "missing_users", lambda *_: ["app-gone"])
+    assert redisbus.restore_missing_users(db, crypto, admin) == []
+    assert admin.users == {}
 
 
 def test_restore_continues_past_a_bad_row(env):
@@ -168,9 +175,20 @@ def test_reap_unblocks_a_job_whose_run_was_orphaned_by_a_restart(env):
         s.commit()
         jid = job.id
     assert scheduler.due_jobs(db) == []                       # wedged
+    docker = env["docker"]
     # Inside the timeout the run may still be alive (old task, start-first update).
-    assert scheduler.reap_stale_runs(db, 600, now=started + dt.timedelta(seconds=600)) == 0
-    assert scheduler.reap_stale_runs(db, 600) == 1
+    assert scheduler.reap_stale_runs(db, docker, 600, now=started + dt.timedelta(seconds=600)) == 0
+    assert docker.removed_jobs == []
+
+    class Stuck:
+        def remove_job(self, name):
+            raise RuntimeError("daemon unreachable")
+    # Its container may still run: keep skipping the job rather than start a copy.
+    assert scheduler.reap_stale_runs(db, Stuck(), 600) == 0
+    assert scheduler.due_jobs(db) == []
+
+    assert scheduler.reap_stale_runs(db, docker, 600) == 1
+    assert docker.removed_jobs == [f"koyra-cron-{jid}-1"]
     with db.session() as s:
         run = s.query(CronRun).one()
         assert run.status == "failed" and run.finished_at and "restarted" in run.log

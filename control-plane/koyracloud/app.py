@@ -886,7 +886,7 @@ def create_app(
             pass
         if redis_user:  # drop the scoped ACL user from the shared instance
             try:
-                deployer._get_redis_admin().delete_user(redis_user)
+                redisbus.drop_user(deployer._get_redis_admin(), redis_user)
             except Exception:  # noqa: BLE001
                 pass
         return Response(status_code=204)

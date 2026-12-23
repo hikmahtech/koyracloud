@@ -39,6 +39,11 @@ def redis_url(username: str, password: str, host: str, port: int, db: int = 0) -
     return f"redis://{username}:{password}@{host}:{port}/{db}"
 
 
+# Held across "read the credential row, then change the ACL user", so restoring a
+# user can't race an app's delete (and bring its login back) or its first deploy.
+_acl_lock = threading.Lock()
+
+
 class RedisAdmin(Protocol):
     def set_user(self, username: str, password: str, prefix: str) -> None:
         """Create/replace the scoped ACL user. Raises on failure."""
@@ -78,14 +83,17 @@ class RedisClientAdmin:
         return list(self._conn().execute_command("ACL", "USERS"))
 
 
-def missing_users(db: Database, admin: RedisAdmin) -> list[tuple[str, str]]:
-    """(username, encrypted password) of every app credential Redis has no ACL
-    user for. Reads Redis BEFORE the DB: an app deleted in between is then either
-    still listed by Redis or already gone from the DB, never reported missing."""
+def missing_users(db: Database, admin: RedisAdmin) -> list[str]:
+    """Username of every app credential Redis has no ACL user for."""
     present = set(admin.list_users())
     with db.session() as s:
-        return [(r.username, r.password_encrypted) for r in s.query(AppRedis).all()
-                if r.username not in present]
+        return [u for (u,) in s.query(AppRedis.username) if u not in present]
+
+
+def drop_user(admin: RedisAdmin, username: str) -> None:
+    """Delete an app's ACL user. Call it after the credential row is gone."""
+    with _acl_lock:
+        admin.delete_user(username)
 
 
 def restore_missing_users(db: Database, crypto: CryptoBox, admin: RedisAdmin) -> list[str]:
@@ -93,12 +101,17 @@ def restore_missing_users(db: Database, crypto: CryptoBox, admin: RedisAdmin) ->
     only) and return their names. The stored password is reused, so running
     containers recover on their next connect, with no redeploy."""
     restored = []
-    for username, encrypted in missing_users(db, admin):
+    for username in missing_users(db, admin):
         try:
-            # The prefix comes from the stored username, which is what the
-            # running containers hold, even if the app was renamed since.
-            admin.set_user(username, crypto.decrypt(encrypted),
-                           username.removeprefix("app-"))
+            with _acl_lock:
+                with db.session() as s:   # re-read: the app may be gone by now
+                    row = s.query(AppRedis).filter_by(username=username).first()
+                    if row is None:
+                        continue
+                    password = crypto.decrypt(row.password_encrypted)
+                # The prefix comes from the stored username, which is what the
+                # running containers hold, even if the app was renamed since.
+                admin.set_user(username, password, username.removeprefix("app-"))
             restored.append(username)
         except Exception as e:  # noqa: BLE001 — one bad row must not block the rest
             print(f"[koyra:redis] could not restore ACL user {username}: "
@@ -148,19 +161,20 @@ def provision(db: Database, crypto: CryptoBox, settings: Settings,
             "manifest sets `redis: true` but this koyracloud instance has no "
             "Redis configured (KOYRA_REDIS_ADMIN_PASSWORD is unset)")
     username = f"app-{app_name}"
-    with db.session() as s:
-        row = s.get(AppRedis, app_id)
-        if row is None:
-            password = secrets.token_urlsafe(24)
-            row = AppRedis(app_id=app_id, username=username,
-                           password_encrypted=crypto.encrypt(password))
-            s.add(row)
-            s.commit()
-        else:
-            password = crypto.decrypt(row.password_encrypted)
-            if row.username != username:   # app renamed: keep the URL in sync
-                row.username = username
+    with _acl_lock:
+        with db.session() as s:
+            row = s.get(AppRedis, app_id)
+            if row is None:
+                password = secrets.token_urlsafe(24)
+                row = AppRedis(app_id=app_id, username=username,
+                               password_encrypted=crypto.encrypt(password))
+                s.add(row)
                 s.commit()
-    # The key/channel prefix is the app name (the contract surfaced to authors).
-    admin.set_user(username, password, app_name)
+            else:
+                password = crypto.decrypt(row.password_encrypted)
+                if row.username != username:   # app renamed: keep the URL in sync
+                    row.username = username
+                    s.commit()
+        # The key/channel prefix is the app name (the contract surfaced to authors).
+        admin.set_user(username, password, app_name)
     return redis_url(username, password, settings.redis_host, settings.redis_port)

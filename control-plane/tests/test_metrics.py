@@ -78,8 +78,15 @@ def test_redis_metric_omitted_when_unconfigured(env):
 def test_missing_redis_users_are_reported_and_omitted_when_unknown(env):
     text = metrics.render(env["db"], redis_ping=lambda: True, redis_users_missing=lambda: 2)
     assert "koyracloud_redis_acl_users_missing 2" in text
-    text = metrics.render(env["db"], redis_ping=lambda: False, redis_users_missing=lambda: None)
+    text = metrics.render(env["db"], redis_ping=lambda: True, redis_users_missing=lambda: None)
     assert "koyracloud_redis_acl_users_missing" not in text
+
+
+def test_missing_redis_users_are_not_asked_for_when_redis_is_down(env):
+    def slow():
+        raise AssertionError("would add a second timeout to the scrape")
+    text = metrics.render(env["db"], redis_ping=lambda: False, redis_users_missing=slow)
+    assert "koyracloud_redis_up 0" in text
 
 
 def test_redis_down_renders_zero(env):
