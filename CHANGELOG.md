@@ -15,6 +15,10 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **Backups are checked and visible** — each snapshot is verified before it counts, a failure is
+  logged and tried again after 10 minutes, and `koyracloud_backup_age_seconds` and
+  `koyracloud_backup_snapshots` let you alert on it. `restore` refuses a damaged snapshot and leaves
+  the live database alone (#89).
 - **A failed build no longer copies env values into the deploy log** — the error quoted the whole
   `docker build` command, `--build-arg` values included, and also went out in the failure email and
   webhook.

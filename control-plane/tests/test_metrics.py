@@ -1,6 +1,7 @@
 """Prometheus /metrics exposition."""
 import datetime as dt
 
+from koyracloud.backup import BackupLoop
 from koyracloud import metrics
 from koyracloud.models import App, Deploy, Domain, Hit, UptimeState
 
@@ -87,6 +88,15 @@ def test_missing_redis_users_are_not_asked_for_when_redis_is_down(env):
         raise AssertionError("would add a second timeout to the scrape")
     text = metrics.render(env["db"], redis_ping=lambda: False, redis_users_missing=slow)
     assert "koyracloud_redis_up 0" in text
+
+
+def test_backup_age_and_count_are_reported(env, tmp_path):
+    loop = BackupLoop(tmp_path / "x.db", tmp_path, 43200, 14)
+    loop._since -= 90000
+    loop.snapshots = 14
+    text = metrics.render(env["db"], backups=loop)
+    assert "koyracloud_backup_age_seconds 9000" in text and "koyracloud_backup_snapshots 14" in text
+    assert "koyracloud_backup" not in metrics.render(env["db"])
 
 
 def test_redis_down_renders_zero(env):
