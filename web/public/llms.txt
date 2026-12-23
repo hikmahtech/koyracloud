@@ -16,8 +16,10 @@
   Docker Swarm service from it behind Traefik with automatic TLS.
 - Every app gets a free `<name>-<token>.<apps-domain>` URL; attach custom domains via
   Cloudflare for SaaS or Let's Encrypt.
-- Secrets are Fernet-encrypted at rest and injected at deploy. Persistent dirs live on
-  NFS-backed volumes and survive redeploys.
+- Secrets are Fernet-encrypted at rest and injected at deploy. Persistent dirs
+  survive redeploys, on local volumes or on NFS for a multi-node swarm.
+- Sign in with GitHub (a GitHub App lets users deploy their own private repos); admins
+  invite members from the Team page and create API tokens for scripts.
 - Push-to-deploy via GitHub webhook (optionally gated on CI), live build logs, deploy
   history and one-click rollback.
 - Background work, all from the same repo and image: always-on `workers`, scheduled
@@ -33,16 +35,24 @@ side projects. Not a multi-tenant public cloud.
 ## Self-hosting
 
 - Repository: https://github.com/hikmahtech/koyracloud
-- Requirements: a Docker Swarm with Traefik (HTTPS entrypoint + ACME resolver) and an
-  NFS export reachable by the nodes.
-- Quick start: clone the repo, configure `deploy/koyracloud.env` and the Docker secrets
-  documented in `deploy/README.md`, then run `./deploy/deploy.sh` against your swarm.
+- Requirements: a Docker Swarm (one node is fine) with Traefik (HTTPS entrypoint + ACME
+  resolver) on an external overlay network. Multi-node swarms also need an NFS export
+  the nodes can reach; a single node uses local volumes.
+- Quick start: clone the repo, copy `deploy/koyracloud.env.example` to
+  `deploy/koyracloud.env` and fill it in, then run `./deploy/install.sh` (it creates the
+  network and secrets, builds the base image and deploys). Manual steps:
+  `deploy/README.md`. Full walkthrough:
+  https://github.com/hikmahtech/koyracloud/blob/main/docs/SELF-HOST-TUTORIAL.md
 
 ## Writing
 
 Long-form posts on self-hosting a PaaS, Docker Swarm, and moving apps off managed
 platforms. Index: https://koyracloud.com/blog
 
+- I built my own Vercel in a month — here's the architecture: https://koyracloud.com/blog/building-koyracloud-in-public
+- Deploy a FastAPI + React app to your homelab: https://koyracloud.com/blog/deploy-fastapi-react-homelab
+- You don't need Kubernetes to self-host your apps: https://koyracloud.com/blog/you-dont-need-kubernetes
+- Migrating a Next.js app off Vercel, the honest version: https://koyracloud.com/blog/migrating-off-vercel
 - Self-hosting a PaaS on your Docker Swarm — what it is, why Swarm over Kubernetes, what you get over hand-rolling it: https://koyracloud.com/blog/self-hosted-paas-docker-swarm
 - An open-source Vercel alternative for your own hardware — what you keep and give up self-hosting the git-push-to-URL loop: https://koyracloud.com/blog/open-source-vercel-alternative
 - The self-hosted version of the Heroku workflow — Procfile/dynos/config-vars/Scheduler/Redis mapped onto your own cluster: https://koyracloud.com/blog/self-hosted-heroku-alternative

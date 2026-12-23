@@ -30,15 +30,15 @@ const FEATURES = [
   ["Auto-TLS on every subdomain", "Apps land on a unique <name>-<token>.apps.example.com with TLS handled for you. Attach your own domains in a click."],
   ["Secrets, encrypted at rest", "Fernet-encrypted in the control plane, injected at deploy. Never in your repo, never in the image."],
   ["Live logs, history, rollback", "Stream the build and deploy as it happens. Every deploy is recorded; roll back to any commit."],
-  ["Persistent storage", "Declare persist dirs in the manifest; they survive redeploys on NFS-backed volumes."],
+  ["Persistent storage", "Declare persist dirs in the manifest; they survive redeploys, on local volumes or on NFS for a multi-node swarm."],
   ["Workers, cron & Redis", "Add background workers and scheduled jobs from the same repo, and a scoped Redis bus to pass events between them — all in the manifest."],
-  ["Single-operator, by design", "GitHub OAuth behind an allowlist. Your homelab, your apps, your rules — no multi-tenant ceremony."],
+  ["Single-operator, by design", "Sign in with GitHub behind an allowlist; invite members to the apps they own. Your homelab, your apps, your rules — no multi-tenant ceremony."],
 ];
 
-const CLIENTS = [
-  { name: "ansaar.in", url: "https://ansaar.in", desc: "Islamic reference platform" },
+const PRODUCTION = [
+  { name: "ansaar.in", url: "https://ansaar.in", desc: "Markets research" },
   { name: "domainposture.com", url: "https://domainposture.com", desc: "Domain security posture" },
-  { name: "quantamentry.com", url: "https://quantamentry.com", desc: "Quantamental investing" },
+  { name: "quantamentry.com", url: "https://quantamentry.com", desc: "Macro data" },
   { name: "manasrealty.com", url: "https://manasrealty.com", desc: "Real estate" },
   { name: "vcsolutions.co.in", url: "https://vcsolutions.co.in", desc: "VC solutions" },
 ];
@@ -139,9 +139,8 @@ export default function Landing() {
               Bring a small manifest, or your own Dockerfile.
             </p>
             <div className="rise mt-8 flex flex-wrap gap-3" style={{ animationDelay: "220ms" }}>
-              <a href="/api/auth/login" className="btn btn-primary">Sign in with GitHub →</a>
+              <a href={REPO_URL} target="_blank" rel="noreferrer" className="btn btn-primary">Self-host it ↗</a>
               <Link to="/docs" className="btn btn-ghost">Read the docs</Link>
-              <a href={REPO_URL} target="_blank" rel="noreferrer" className="btn btn-ghost">Self-host it ↗</a>
             </div>
             <p className="rise mt-3 text-sm text-[var(--color-muted)]" style={{ animationDelay: "260ms" }}>
               Open source — <a href={REPO_URL} target="_blank" rel="noreferrer"
@@ -192,16 +191,16 @@ export default function Landing() {
         </div>
       </section>
 
-      {/* Our Clients */}
+      {/* Runs in production */}
       <section className="max-w-6xl mx-auto px-6 py-16">
-        <div className="eyebrow text-center">Our clients</div>
+        <div className="eyebrow text-center">Runs in production</div>
         <p className="mt-3 text-center text-sm text-[var(--color-muted)]">
           Production apps running on koyracloud — built by{" "}
           <a href="https://hikmahtechnologies.com" target="_blank" rel="noreferrer"
              className="text-acid no-underline hover:underline">Hikmah Technologies</a>.
         </p>
         <div className="mt-8 flex flex-wrap justify-center gap-4">
-          {CLIENTS.map((c) => (
+          {PRODUCTION.map((c) => (
             <a key={c.name} href={c.url} target="_blank" rel="noreferrer noopener"
                className="card px-6 py-4 no-underline hover:border-[var(--color-line-strong)] transition text-center min-w-[160px]">
               <div className="font-display text-sm font-medium text-[var(--color-fg)]">{c.name}</div>
@@ -223,9 +222,8 @@ export default function Landing() {
             Add a manifest, connect the repo, watch it go live — or run the whole thing on your own swarm.
           </p>
           <div className="mt-7 flex justify-center flex-wrap gap-3">
-            <a href="/api/auth/login" className="btn btn-primary">Get started</a>
+            <a href={REPO_URL} target="_blank" rel="noreferrer" className="btn btn-primary">Self-host it ↗</a>
             <Link to="/docs" className="btn btn-ghost">Manifest reference</Link>
-            <a href={REPO_URL} target="_blank" rel="noreferrer" className="btn btn-ghost">Self-host on GitHub ↗</a>
           </div>
         </div>
       </section>
