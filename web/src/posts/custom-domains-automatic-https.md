@@ -1,5 +1,3 @@
-## Custom Domains and Automatic HTTPS, the Boring Way
-
 Every app on koyracloud gets a platform subdomain out of the box: `myapp-abc123.apps.example.com`. It works. It's HTTPS. The certificate renews itself and you never think about it again. That's the dream, and it's real.
 
 But if you want your users to visit `app.yourcompany.com` instead, there's no friction. Point two DNS records at the edge, and the cert appears automatically. The edge renews it. You forget about it. That's what "boring infrastructure" means—the technology becomes invisible because it works.
@@ -62,4 +60,4 @@ This is a self-hosted PaaS. Traefik is your edge (plus Cloudflare's edge for cus
 
 But what you do have is the TLS story of a much bigger platform: certificates that materialize, renew themselves, and never break in the middle of the night. That part isn't an open-source fantasy. It's the only way modern infrastructure should work.
 
-See the [custom domains guide](https://github.com/hikmahtech/koyracloud) or the `docs/` folder in the GitHub repo for setup details.
+See [Custom domains](/docs#domains) in the docs for the setup. For the apex-domain options in detail, read [Migrating a Next.js app off Vercel](/blog/migrating-off-vercel).

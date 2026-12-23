@@ -77,6 +77,7 @@ function buildHtml(route, appHtml) {
   html = setAttrContent(html, 'name="twitter:title"', route.title);
   html = setAttrContent(html, 'name="twitter:description"', route.description);
   html = setCanonical(html, route.canonical);
+  if (route.ogType) html = setAttrContent(html, 'property="og:type"', route.ogType);
   if (route.jsonLd) html = injectJsonLd(html, route.jsonLd);
   html = html.replace('<div id="root"></div>', () => `<div id="root">${appHtml}</div>`);
   // Hydration must see the same list SSR used; only needed when Payload contributed.
@@ -104,7 +105,8 @@ for (const route of routes) {
 
 // sitemap.xml — generated from the same routes the prerenderer just wrote, so a
 // new post is in the sitemap automatically (no hand-maintained list to drift).
-const dateBySlug = Object.fromEntries(POSTS.map((p) => [p.slug, p.date]));
+// lastmod is the day the post last changed: `updated` when set, else its date.
+const dateBySlug = Object.fromEntries(POSTS.map((p) => [p.slug, p.updated || p.date]));
 const sitemap =
   `<?xml version="1.0" encoding="UTF-8"?>\n` +
   `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +

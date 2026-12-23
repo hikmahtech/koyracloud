@@ -10,7 +10,8 @@ import Docs from "./pages/Docs.jsx";
 import Blog from "./pages/Blog.jsx";
 import BlogPost from "./pages/BlogPost.jsx";
 import { PostsProvider } from "./posts/context.jsx";
-import { HIKMAH_ORG, KOYRACLOUD_ORG } from "./seoEntities.js";
+import { HIKMAH_ORG, KOYRACLOUD_ORG, SOFTWARE_APPLICATION } from "./seoEntities.js";
+import { LANDING_FAQ } from "./landingFaq.js";
 
 // The prerenderer loads the (Payload + file) post list once and builds pages,
 // sitemap and feed from that same list.
@@ -43,21 +44,32 @@ export function getRoutes(POSTS) {
   const staticRoutes = [
     {
       path: "/",
-      title: "koyracloud — your own Vercel, self-hosted",
+      // Keep in step with the <title> and description in web/index.html.
+      title: "koyracloud: self-hosted PaaS for Docker Swarm, open source",
       description:
-        "Open-source, self-hosted PaaS for your Docker Swarm. Connect a git repo with a small manifest — it builds a container image, runs it behind HTTPS, and handles secrets, domains, workers and cron.",
+        "koyracloud is an open-source, self-hosted PaaS for Docker Swarm. Connect a git repo: it builds an image and runs it behind HTTPS, with secrets, workers and cron.",
       canonical: `${SITE}/`,
+      // The FAQ is the same list Landing.jsx renders, so the markup matches the page.
+      jsonLd: [
+        SOFTWARE_APPLICATION,
+        {
+          "@context": "https://schema.org",
+          "@type": "FAQPage",
+          mainEntity: LANDING_FAQ.map((f) => ({ "@type": "Question", name: f.q,
+            acceptedAnswer: { "@type": "Answer", text: f.a } })),
+        },
+      ],
     },
     {
       path: "/docs",
-      title: "Docs — koyracloud",
+      title: "koyracloud docs: deploy a repo with a .paas/app.yaml manifest",
       description:
         "How to deploy on koyracloud: the .paas/app.yaml manifest, runtimes, build and start commands, secrets, persistent storage, custom domains, workers and cron.",
       canonical: `${SITE}/docs`,
     },
     {
       path: "/blog",
-      title: "Blog — koyracloud",
+      title: "koyracloud blog: self-hosting apps on Docker Swarm",
       description:
         "Notes on self-hosting a PaaS on Docker Swarm: push-to-deploy, custom domains, background workers, and moving apps off Vercel and Heroku onto your own hardware.",
       canonical: `${SITE}/blog`,
@@ -73,6 +85,7 @@ export function getRoutes(POSTS) {
           headline: p.title,
           description: p.description,
           datePublished: p.date,
+          dateModified: p.updated || p.date,
           url: `${SITE}/blog/${p.slug}`,
         })),
       },
@@ -84,6 +97,7 @@ export function getRoutes(POSTS) {
     title: `${p.title} — koyracloud`,
     description: p.description,
     canonical: `${SITE}/blog/${p.slug}`,
+    ogType: "article",
     jsonLd: [
       {
         "@context": "https://schema.org",
@@ -96,6 +110,7 @@ export function getRoutes(POSTS) {
         publisher: KOYRACLOUD_ORG,
         mainEntityOfPage: `${SITE}/blog/${p.slug}`,
         url: `${SITE}/blog/${p.slug}`,
+        image: `${SITE}/og.png`,
         inLanguage: "en",
       },
       ...(p.faq ? [{

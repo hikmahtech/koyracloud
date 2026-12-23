@@ -20,7 +20,8 @@ function SafeImg({ src, alt }) {
 
 export default function BlogPost() {
   const { slug } = useParams();
-  const post = usePosts().find((p) => p.slug === slug);
+  const posts = usePosts();
+  const post = posts.find((p) => p.slug === slug);
 
   if (!post) {
     return (
@@ -71,12 +72,37 @@ export default function BlogPost() {
         <div className="prose">
           <Markdown remarkPlugins={[remarkGfm]} urlTransform={safeUrl} components={{ img: SafeImg }}>{post.body}</Markdown>
         </div>
+        <Related post={post} posts={posts} />
         <Comments pageKey={url} pageTitle={post.title} />
         <PostFooter />
         <Link to="/blog" className="text-acid no-underline hover:underline mono text-xs">← All posts</Link>
       </article>
       <Footer />
     </div>
+  );
+}
+
+// Up to three links to other posts, so every post links onward inside the blog.
+// A post's own `related` slugs (posts/index.js) come first; the newest other
+// posts fill the rest, which is also what a Payload post with no list gets.
+function Related({ post, posts }) {
+  const bySlug = new Map(posts.map((p) => [p.slug, p]));
+  const picked = (post.related || []).map((s) => bySlug.get(s)).filter((p) => p && p.slug !== post.slug);
+  const rest = posts.filter((p) => p.slug !== post.slug && !picked.includes(p));
+  const list = [...picked, ...rest].slice(0, 3);
+  if (!list.length) return null;
+  return (
+    <nav aria-label="Related posts" className="mt-14">
+      <h2 className="font-display text-xl mb-4">Related posts</h2>
+      <ul className="space-y-3">
+        {list.map((p) => (
+          <li key={p.slug}>
+            <Link to={`/blog/${p.slug}`} className="text-acid no-underline hover:underline">{p.title}</Link>
+            <span className="block text-sm text-[var(--color-muted)] leading-relaxed">{p.description}</span>
+          </li>
+        ))}
+      </ul>
+    </nav>
   );
 }
 

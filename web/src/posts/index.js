@@ -1,6 +1,9 @@
 // Blog posts. Body markdown lives in sibling .md files, imported raw (Vite ?raw).
 // Metadata (title/description/date/tag) is kept here so it stays consistent and
 // SEO-controlled; the .md files are pure prose with no frontmatter or H1.
+// Optional per post: `updated` (YYYY-MM-DD, the day the text last changed; feeds
+// dateModified and the sitemap's lastmod) and `related` (slugs listed first under
+// "Related posts"; the newest other posts fill up to three).
 import buildingInPublic from "./building-koyracloud-in-public.md?raw";
 import deployFastapiReact from "./deploy-fastapi-react-homelab.md?raw";
 import noKubernetes from "./you-dont-need-kubernetes.md?raw";
@@ -30,7 +33,9 @@ export const POSTS = [
     description:
       "A concrete walkthrough: the .paas/app.yaml manifest for a full-stack Python+Node app, build vs predeploy, build-time env traps, push-to-deploy, and adding a worker later.",
     date: "2026-06-28",
+    updated: "2026-12-24",
     tag: "Tutorial",
+    related: ["push-to-deploy-git", "background-workers-and-cron", "homelab-paas"],
     body: deployFastapiReact,
   },
   {
@@ -39,16 +44,20 @@ export const POSTS = [
     description:
       "The push-a-repo-get-a-URL loop most people want doesn't require Kubernetes. Why Docker Swarm plus a thin PaaS layer is the right amount of machinery for a homelab.",
     date: "2026-06-26",
+    updated: "2026-12-24",
     tag: "Opinion",
+    related: ["self-hosted-paas-docker-swarm", "homelab-paas", "deploy-fastapi-react-homelab"],
     body: noKubernetes,
   },
   {
     slug: "migrating-off-vercel",
-    title: "Migrating a Next.js app off Vercel, the honest version",
+    title: "Self-hosting Next.js: migrating off Vercel, the honest version",
     description:
       "The two genuinely fiddly parts of moving Next.js to your own hardware — the Dockerfile and the apex domain — plus the build-env, pnpm, and email traps that bite everyone.",
     date: "2026-06-25",
+    updated: "2026-12-24",
     tag: "Guide",
+    related: ["open-source-vercel-alternative", "custom-domains-automatic-https", "push-to-deploy-git"],
     body: migratingOffVercel,
   },
   {
@@ -57,25 +66,31 @@ export const POSTS = [
     description:
       "What a self-hosted PaaS actually is, why Docker Swarm is a sane base for one, and what you get over hand-rolling compose, Traefik and a registry yourself.",
     date: "2026-06-24",
+    updated: "2026-12-24",
     tag: "Guide",
+    related: ["you-dont-need-kubernetes", "push-to-deploy-git", "homelab-paas"],
     body: selfHostedPaas,
   },
   {
     slug: "open-source-vercel-alternative",
     title: "An open-source Vercel alternative for your own hardware",
     description:
-      "Vercel's developer experience is genuinely good. Here's what you keep and what you give up when you self-host that git-push-to-URL loop on your own metal.",
+      "An open-source, self-hosted Vercel alternative: what you keep and what you give up when you run the git-push-to-URL loop on your own hardware.",
     date: "2026-06-20",
+    updated: "2026-12-24",
     tag: "Comparison",
+    related: ["migrating-off-vercel", "self-hosted-heroku-alternative", "push-to-deploy-git"],
     body: vercelAlt,
   },
   {
     slug: "self-hosted-heroku-alternative",
-    title: "The self-hosted version of the Heroku workflow",
+    title: "A self-hosted Heroku alternative: the same workflow on your own Swarm",
     description:
-      "Procfiles, dynos, config vars, Scheduler and the Redis add-on — mapped onto a self-hosted PaaS you run on your own Docker Swarm.",
+      "Procfiles, dynos, config vars, Scheduler and the Redis add-on — mapped onto an open-source, self-hosted Heroku alternative you run on your own Docker Swarm.",
     date: "2026-06-17",
+    updated: "2026-12-24",
     tag: "Comparison",
+    related: ["background-workers-and-cron", "open-source-vercel-alternative", "push-to-deploy-git"],
     body: herokuAlt,
   },
   {
@@ -84,16 +99,20 @@ export const POSTS = [
     description:
       "Connect a repo once, push, and it builds an image and ships it — or deploys only after your CI goes green. How the pipeline works, with live logs and rollback.",
     date: "2026-06-13",
+    updated: "2026-12-24",
     tag: "Feature",
+    related: ["deploy-fastapi-react-homelab", "background-workers-and-cron", "apps-into-images-not-nfs"],
     body: pushToDeploy,
   },
   {
     slug: "background-workers-and-cron",
-    title: "Background workers and cron from the same repo",
+    title: "Background workers and cron jobs on Docker Swarm, from one repo",
     description:
-      "Declare always-on workers, scheduled jobs and a per-app Redis bus in one manifest, off one image — with run history, a Run-now button and no catch-up storms.",
+      "Docker Swarm has no cron scheduler. Declare always-on workers, scheduled jobs and a per-app Redis bus in one manifest, off one image — with run history and a Run-now button.",
     date: "2026-06-11",
+    updated: "2026-12-24",
     tag: "Feature",
+    related: ["self-hosted-heroku-alternative", "push-to-deploy-git", "deploy-fastapi-react-homelab"],
     body: workersCron,
   },
   {
@@ -102,7 +121,9 @@ export const POSTS = [
     description:
       "Point a record, a certificate appears, it renews itself, you forget about it. Platform subdomains via Traefik and custom domains via Cloudflare for SaaS.",
     date: "2026-06-09",
+    updated: "2026-12-24",
     tag: "Feature",
+    related: ["migrating-off-vercel", "push-to-deploy-git", "self-hosted-paas-docker-swarm"],
     body: customDomains,
   },
   {
@@ -120,7 +141,9 @@ export const POSTS = [
     description:
       "Most homelab hardware sits mostly idle. Closing the gap between 'I have servers' and 'I can ship to them like a small cloud' — so a new idea costs almost no friction.",
     date: "2026-06-03",
+    updated: "2026-12-24",
     tag: "Essay",
+    related: ["deploy-fastapi-react-homelab", "you-dont-need-kubernetes", "self-hosted-paas-docker-swarm"],
     body: homelabPaas,
   },
 ];

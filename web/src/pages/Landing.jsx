@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { PublicNav, Footer } from "../components/Chrome.jsx";
 import { joinWaitlist } from "../api.js";
+import { LANDING_FAQ } from "../landingFaq.js";
 
 const REPO_URL = "https://github.com/hikmahtech/koyracloud";
 
@@ -33,6 +34,15 @@ const FEATURES = [
   ["Persistent storage", "Declare persist dirs in the manifest; they survive redeploys, on local volumes or on NFS for a multi-node swarm."],
   ["Workers, cron & Redis", "Add background workers and scheduled jobs from the same repo, and a scoped Redis bus to pass events between them — all in the manifest."],
   ["Single-operator, by design", "Sign in with GitHub behind an allowlist; invite members to the apps they own. Your homelab, your apps, your rules — no multi-tenant ceremony."],
+];
+
+// Guides linked from the FAQ section, so the home page passes visitors (and
+// crawlers) on to the post that answers each search.
+const GUIDES = [
+  ["/blog/open-source-vercel-alternative", "An open-source Vercel alternative"],
+  ["/blog/self-hosted-heroku-alternative", "A self-hosted Heroku alternative"],
+  ["/blog/self-hosted-paas-docker-swarm", "Self-hosting a PaaS on Docker Swarm"],
+  ["/blog/you-dont-need-kubernetes", "You don't need Kubernetes"],
 ];
 
 const PRODUCTION = [
@@ -166,12 +176,12 @@ export default function Landing() {
 
       {/* How it works */}
       <section className="max-w-6xl mx-auto px-6 py-16">
-        <div className="eyebrow">How it works</div>
+        <h2 className="eyebrow">How it works</h2>
         <div className="mt-8 grid md:grid-cols-3 gap-5">
           {STEPS.map((s) => (
             <div key={s.n} className="card p-6">
               <div className="mono text-acid text-sm">{s.n}</div>
-              <div className="font-display text-xl mt-3">{s.t}</div>
+              <h3 className="font-display text-xl mt-3">{s.t}</h3>
               <p className="text-[var(--color-muted)] text-sm mt-2 leading-relaxed">{s.d}</p>
             </div>
           ))}
@@ -180,11 +190,11 @@ export default function Landing() {
 
       {/* Features */}
       <section className="max-w-6xl mx-auto px-6 py-8">
-        <div className="eyebrow">What you get</div>
+        <h2 className="eyebrow">What you get</h2>
         <div className="mt-8 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {FEATURES.map(([t, d]) => (
             <div key={t} className="card p-6 hover:border-[var(--color-line-strong)] transition">
-              <div className="font-display text-lg leading-snug">{t}</div>
+              <h3 className="font-display text-lg leading-snug">{t}</h3>
               <p className="text-[var(--color-muted)] text-sm mt-2 leading-relaxed">{d}</p>
             </div>
           ))}
@@ -193,7 +203,7 @@ export default function Landing() {
 
       {/* Runs in production */}
       <section className="max-w-6xl mx-auto px-6 py-16">
-        <div className="eyebrow text-center">Runs in production</div>
+        <h2 className="eyebrow text-center">Runs in production</h2>
         <p className="mt-3 text-center text-sm text-[var(--color-muted)]">
           Production apps running on koyracloud — built by{" "}
           <a href="https://hikmahtechnologies.com" target="_blank" rel="noreferrer"
@@ -208,6 +218,28 @@ export default function Landing() {
             </a>
           ))}
         </div>
+      </section>
+
+      {/* FAQ — the same list is emitted as FAQPage JSON-LD (entry-server.jsx) */}
+      <section id="faq" className="max-w-6xl mx-auto px-6 py-8 scroll-mt-24">
+        <h2 className="eyebrow">Questions</h2>
+        <div className="mt-8 grid md:grid-cols-2 gap-5">
+          {LANDING_FAQ.map((f) => (
+            <div key={f.q} className="card p-6">
+              <h3 className="font-display text-lg leading-snug">{f.q}</h3>
+              <p className="text-[var(--color-muted)] text-sm mt-2 leading-relaxed">{f.a}</p>
+            </div>
+          ))}
+        </div>
+        <p className="mt-6 text-sm text-[var(--color-muted)]">
+          Guides:{" "}
+          {GUIDES.map(([to, label], i) => (
+            <span key={to}>
+              {i > 0 && " · "}
+              <Link to={to} className="text-acid no-underline hover:underline">{label}</Link>
+            </span>
+          ))}
+        </p>
       </section>
 
       {/* Managed waitlist */}

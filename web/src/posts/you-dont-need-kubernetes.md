@@ -27,7 +27,7 @@ Swarm gets unfairly dismissed because it doesn't scale to Google. But you're not
 
 ## The thin layer that closes the gap
 
-Swarm gives you orchestration, but it doesn't give you the *PaaS loop*. You still need to clone repos, build images, wire up Traefik routes and certificates, manage a registry, inject secrets, handle rollbacks. That's the layer koyracloud adds — a single control-plane service that sits on top of your Swarm and turns it into a "connect a repo and it deploys" platform:
+Swarm gives you orchestration, but it doesn't give you the *PaaS loop*. You still need to clone repos, build images, wire up Traefik routes and certificates, manage a registry, inject secrets, handle rollbacks. That's the layer koyracloud adds ([what a self-hosted PaaS on Docker Swarm is](/blog/self-hosted-paas-docker-swarm)) — a single control-plane service that sits on top of your Swarm and turns it into a "connect a repo and it deploys" platform:
 
 ```yaml
 name: my-app
@@ -39,7 +39,7 @@ start: uvicorn app.main:app --host 0.0.0.0 --port 8000
 healthcheck: /health
 ```
 
-Commit that, connect the repo, and koyracloud builds a per-app image, pushes it to a built-in registry, and deploys a Swarm service behind HTTPS — with secrets, persistence, custom domains and push-to-deploy. No Helm charts. No `kubectl`. No cluster to upgrade.
+Commit that, connect the repo, and koyracloud builds a per-app image, pushes it to a built-in registry, and deploys a Swarm service behind HTTPS — with secrets, persistence, custom domains and push-to-deploy. No Helm charts. No `kubectl`. [Deploy a FastAPI + React app to your homelab](/blog/deploy-fastapi-react-homelab) walks through a real one.
 
 ## When you *should* reach for Kubernetes
 
