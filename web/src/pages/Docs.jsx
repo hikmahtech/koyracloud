@@ -364,7 +364,8 @@ https://<host>  ·  TLS at the edge, or minted by Traefik`}</Code>
 
           <div className="mt-12 card p-6 flex items-center justify-between flex-wrap gap-4">
             <span className="text-[var(--color-muted)]">Ready?</span>
-            <a href="/api/auth/login" className="btn btn-primary">Sign in & deploy →</a>
+            <a href="https://github.com/hikmahtech/koyracloud" target="_blank" rel="noreferrer"
+               className="btn btn-primary">Self-host it ↗</a>
           </div>
         </article>
       </div>
