@@ -907,7 +907,8 @@ def create_app(
             for item in body:
                 s.add(EnvVar(app_id=obj.id, key=item.key, value=item.value))
             s.commit()
-            return [EnvVarIn(key=e.key, value=e.value) for e in obj.env_vars]
+            # Not obj.env_vars: that is still the list cleared above.
+            return body
 
     # ----- secrets (values never returned) --------------------------------
     @app.get("/api/apps/{app_id}/secrets", response_model=list[str])

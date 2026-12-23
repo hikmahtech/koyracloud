@@ -43,7 +43,7 @@ def next_run(job: CronJob) -> dt.datetime | None:
     try:
         return _as_utc(croniter(job.schedule, _as_utc(job.last_run_at or job.created_at))
                        .get_next(dt.datetime))
-    except Exception:  # noqa: BLE001: same as due_jobs, a bad schedule never fires
+    except Exception:  # noqa: BLE001 - same as due_jobs, a bad schedule never fires
         return None
 
 

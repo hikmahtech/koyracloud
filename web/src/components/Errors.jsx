@@ -16,11 +16,12 @@ export function MutError({ mut, fallback, className = "text-xs" }) {
   return <p role="alert" className={`text-[var(--color-danger)] ${className}`}>{errorText(mut.error, fallback)}</p>;
 }
 
-// In place of a list or pane whose read failed. Never render "empty" for a failed read.
+// Beside a list or pane whose read failed. Never render "empty" for a failed read.
+// React Query keeps the last good data after a failed refresh: keep showing it.
 export function LoadError({ query, what }) {
   return (
     <div role="alert" className="card px-4 py-3 text-sm text-[var(--color-danger)] flex items-center justify-between gap-3 flex-wrap">
-      <span>Couldn’t load {what}: {errorText(query.error)}</span>
+      <span>Couldn’t {query.data === undefined ? "load" : "refresh"} {what}: {errorText(query.error)}</span>
       <button onClick={() => query.refetch()} disabled={query.isFetching} className="text-xs text-acid hover:underline linkbtn">
         {query.isFetching ? "retrying…" : "retry"}
       </button>

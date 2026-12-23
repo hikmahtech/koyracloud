@@ -4,18 +4,19 @@ import { createRoot } from "react-dom/client";
 import { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-vi.mock("../api", () => ({ getEnv: vi.fn(), putEnv: vi.fn(), getCronRunLog: vi.fn() }));
-import { getEnv, putEnv, getCronRunLog } from "../api";
-import { EnvEditor, LiveLogs, CronRunLog } from "./AppDetail.jsx";
+vi.mock("../api", () => ({ getEnv: vi.fn(), putEnv: vi.fn(), getCronRunLog: vi.fn(), getRuntimeLogs: vi.fn() }));
+import { getEnv, putEnv, getCronRunLog, getRuntimeLogs } from "../api";
+import { EnvEditor, LiveLogs, CronRunLog, RuntimeLogs } from "./AppDetail.jsx";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 let root, host;
 const tick = () => act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+let client;
 async function mount(el) {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   act(() => root.render(<QueryClientProvider client={client}>{el}</QueryClientProvider>));
   await tick();
 }
@@ -53,7 +54,51 @@ describe("EnvEditor (#92)", () => {
   });
 });
 
+describe("a failed refresh keeps what is on screen", () => {
+  const fail = Object.assign(new Error("HTTP 502"), { response: { status: 502 } });
+  const type = (el, value) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  it("keeps unsaved env edits, and saves them", async () => {
+    getEnv.mockResolvedValueOnce([{ key: "A", value: "1" }]).mockRejectedValue(fail);
+    putEnv.mockResolvedValue([]);                // the reply must not empty the editor
+    await mount(<EnvEditor id="1" />);
+    const value = () => host.querySelector('[aria-label="Variable value"]').value;
+    type(host.querySelector('[aria-label="Variable value"]'), "new");
+    await act(async () => { await client.refetchQueries(); });
+    await tick();
+    expect(host.textContent).toContain("Couldn’t refresh");
+    expect(value()).toBe("new");
+    await act(async () => { button("Save env").click(); });
+    await tick();                                  // the refetch after the save fails too
+    expect(putEnv).toHaveBeenCalledWith("1", [{ key: "A", value: "new" }]);
+    expect(value()).toBe("new");
+    expect(host.textContent).toContain("saved");
+    expect(host.textContent).not.toContain("unchanged");
+  });
+
+  it("keeps the last good log and says it is old", async () => {
+    getRuntimeLogs.mockResolvedValueOnce({ logs: "the crash trace" }).mockRejectedValue(fail);
+    await mount(<RuntimeLogs id="1" />);
+    await act(async () => { await client.refetchQueries(); });
+    await tick();
+    expect(host.querySelector("pre").textContent).toContain("the crash trace");
+    expect(host.textContent).toContain("could not refresh");
+  });
+});
+
 describe("log panes (#103)", () => {
+  it("says a cron run is still running, then loads its log", async () => {
+    getCronRunLog.mockResolvedValueOnce({ status: "running", log: "" }).mockResolvedValue({ status: "succeeded", log: "done" });
+    await mount(<CronRunLog id="1" jobId={2} runId={3} />);
+    expect(host.textContent).toContain("still running");
+    await act(async () => { await client.refetchQueries(); });
+    await tick();
+    expect(host.textContent).toBe("done");
+  });
+
   it("shows an empty log as no output, not as loading", async () => {
     getCronRunLog.mockResolvedValue({ status: "failed", exit_code: 1, log: "" });
     await mount(<CronRunLog id="1" jobId={2} runId={3} />);
@@ -84,16 +129,27 @@ describe("log panes (#103)", () => {
     delete globalThis.EventSource;
   });
 
-  it("says so when the server refuses the stream", async () => {
-    let es;
+  it("tries again when the server refuses the stream, then says so", async () => {
+    let es, opened = 0;
     globalThis.EventSource = class {
       static CLOSED = 2;
-      constructor() { es = this; this.readyState = 0; }
+      constructor() { es = this; this.readyState = 0; opened += 1; }
       addEventListener() {}
       close() {}
     };
     await mount(<LiveLogs deploy={{ id: 7 }} />);
-    act(() => { es.readyState = 2; es.onerror(); });
+    const refuse = () => act(() => { es.readyState = 2; es.onerror(); });
+    vi.useFakeTimers();
+    act(() => { es.onopen(); es.onmessage({ data: "one" }); });
+    for (let i = 0; i < 5; i++) {                  // e.g. a 502 while the control plane restarts
+      refuse();
+      expect(host.textContent).toContain("reconnecting");
+      expect(host.querySelector("pre").textContent).toBe("one");
+      act(() => vi.advanceTimersByTime(3000));
+    }
+    refuse();
+    vi.useRealTimers();
+    expect(opened).toBe(6);
     expect(host.querySelector('[role="alert"]').textContent).toContain("log stream closed");
     expect(button("reconnect")).toBeDefined();
     delete globalThis.EventSource;

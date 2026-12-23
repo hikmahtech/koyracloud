@@ -56,7 +56,8 @@ export default function AppsList() {
         <Link to="/apps/new" className="btn btn-ghost">+ New App</Link>
       </div>
 
-      {appsQ.isError ? <LoadError query={appsQ} what="your apps" /> : apps.length === 0 ? (
+      {appsQ.isError && <div className="mb-3"><LoadError query={appsQ} what="your apps" /></div>}
+      {!appsQ.data ? null : apps.length === 0 ? (
         <div className="card p-16 text-center">
           <p className="text-[var(--color-muted)] mb-5">No apps yet. Connect a repo with a <span className="mono text-acid">.paas/app.yaml</span>.</p>
           <Link to="/apps/new" className="btn btn-primary">Connect your first repo →</Link>

@@ -57,10 +57,9 @@ def test_pin_toggle(client, env):
 def test_env_and_secrets(client):
     app_id = client.post("/api/apps", json={"name": "a", "repo_url": "https://github.com/o/r"}).json()["id"]
 
-    client.put(f"/api/apps/{app_id}/env",
-               json=[{"key": "CORS_ORIGINS", "value": "https://a"}])
-    assert client.get(f"/api/apps/{app_id}/env").json() == \
-        [{"key": "CORS_ORIGINS", "value": "https://a"}]
+    env = [{"key": "CORS_ORIGINS", "value": "https://a"}]
+    assert client.put(f"/api/apps/{app_id}/env", json=env).json() == env
+    assert client.get(f"/api/apps/{app_id}/env").json() == env
 
     client.put(f"/api/apps/{app_id}/secrets", json={"key": "SECRET_KEY", "value": "top"})
     # secret keys are listed; values never returned

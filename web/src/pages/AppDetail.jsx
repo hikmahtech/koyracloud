@@ -84,7 +84,7 @@ export default function AppDetail() {
         </div>
       </div>
 
-      {live && <LiveLogs deploy={live} onClose={() => setLive(null)} onDone={() => {
+      {live && <LiveLogs key={live.id} deploy={live} onClose={() => setLive(null)} onDone={() => {
         qc.invalidateQueries({ queryKey: ["app", id] });
         qc.invalidateQueries({ queryKey: ["deploys", id] });
       }} />}
@@ -98,13 +98,13 @@ export default function AppDetail() {
         ))}
       </div>
 
-      {tab === "deploys" && (deploysQ.isSuccess
+      {tab === "deploys" && deploysQ.isError && <div className="mb-3"><LoadError query={deploysQ} what="deploys" /></div>}
+      {tab === "deploys" && (deploysQ.data
         ? <DeployHistory deploys={deploysQ.data} openId={live?.id} onLog={setLive} onRollback={(d) => {
             if (confirm(`Redeploy commit ${d.commit.slice(0, 12)} from deploy #${d.id}? It replaces what is live now.`))
               rollbackMut.mutate(d.id);
           }} />
-        : deploysQ.isError ? <LoadError query={deploysQ} what="deploys" />
-        : <p className="mono text-[var(--color-muted)]">loading…</p>)}
+        : !deploysQ.isError && <p className="mono text-[var(--color-muted)]">loading…</p>)}
       {tab === "background" && <BackgroundTab id={id} />}
       {tab === "analytics" && <AnalyticsTab id={id} />}
       {tab === "logs" && <RuntimeLogs id={id} />}
@@ -232,7 +232,7 @@ function TopList({ title, rows, keyName }) {
   );
 }
 
-function RuntimeLogs({ id }) {
+export function RuntimeLogs({ id }) {
   const q = useQuery({
     queryKey: ["runtime-logs", id],
     queryFn: () => getRuntimeLogs(id, 400),
@@ -253,6 +253,7 @@ function RuntimeLogs({ id }) {
           {isFetching ? "refreshing…" : "refresh"}
         </button>
       </div>
+      <StaleLog q={q} />
       <pre ref={box} className="mono text-[12px] leading-relaxed p-4 h-[28rem] overflow-auto codeblock m-0">
         {logText(q, "logs", localRuntimeLog)}
       </pre>
@@ -260,13 +261,25 @@ function RuntimeLogs({ id }) {
   );
 }
 
-// What a log pane shows. An empty log is a result, not "loading" (#103), and a
-// failed read says so instead of showing the last good text as current.
+// What a log pane shows. An empty log is a result, not "loading" (#103). After a
+// failed refresh the last good text stays, and StaleLog says it is old.
 function logText(q, field, local = (text) => text) {
-  if (q.isError) return `could not load the log: ${errorText(q.error)}`;
-  if (!q.data) return "loading…";
-  return q.data[field] ? local(q.data[field]) : "(no output)";
+  if (!q.data) return q.isError ? `could not load the log: ${errorText(q.error)}` : "loading…";
+  if (q.data[field]) return local(q.data[field]);
+  return q.data.status === "running" ? "still running · the log appears when the run ends" : "(no output)";
 }
+
+function StaleLog({ q }) {
+  if (!q.isError || !q.data) return null;
+  return (
+    <p role="status" className="mono text-xs px-4 py-2 m-0" style={{ color: "var(--color-warn)" }}>
+      could not refresh ({errorText(q.error)}) · showing the log from {fmtClock(q.dataUpdatedAt)}
+    </p>
+  );
+}
+
+const STREAM_RETRIES = 5;
+const STREAM_RETRY_MS = 3000;
 
 export function LiveLogs({ deploy, onDone, onClose }) {
   const deployId = deploy.id;
@@ -274,20 +287,28 @@ export function LiveLogs({ deploy, onDone, onClose }) {
   const [done, setDone] = useState(null);
   const [conn, setConn] = useState("connecting");   // connecting | open | retrying | closed
   const [attempt, setAttempt] = useState(0);
+  const tries = useRef(0);
   const box = useRef(null);
   const pane = useRef(null);
   useEffect(() => { pane.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }, [deployId]);
   useEffect(() => {
-    setLines([]); setDone(null); setConn("connecting");
+    let timer;
     const es = new EventSource(`/api/deploys/${deployId}/logs`);
     // Every connection replays the log from its start, so a reconnect starts clean.
-    es.onopen = () => { setLines([]); setConn("open"); };
+    es.onopen = () => { tries.current = 0; setLines([]); setConn("open"); };
     es.onmessage = (e) => setLines((ls) => [...ls, e.data]);
     es.addEventListener("done", (e) => { setDone(e.data); es.close(); onDone?.(); });
-    // Do not close here: EventSource reconnects by itself. It gives up (CLOSED)
-    // only when the server refuses the stream, e.g. signed out or deploy deleted.
-    es.onerror = () => setConn(es.readyState === EventSource.CLOSED ? "closed" : "retrying");
-    return () => es.close();
+    // Do not close here: EventSource reconnects by itself after a network error.
+    // It gives up (CLOSED) on any HTTP error, such as the proxy's 502 while the
+    // control plane restarts, so try a few more times before asking the user.
+    es.onerror = () => {
+      if (es.readyState !== EventSource.CLOSED) return setConn("retrying");
+      if (tries.current >= STREAM_RETRIES) return setConn("closed");
+      tries.current += 1;
+      setConn("retrying");
+      timer = setTimeout(() => setAttempt((n) => n + 1), STREAM_RETRY_MS);
+    };
+    return () => { clearTimeout(timer); es.close(); };
   }, [deployId, attempt]);
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [lines]);
   return (
@@ -301,7 +322,7 @@ export function LiveLogs({ deploy, onDone, onClose }) {
           : conn === "closed" ? (
             <span role="alert" className="mono text-xs text-[var(--color-danger)]">
               log stream closed · this log may be incomplete ·{" "}
-              <button onClick={() => setAttempt((n) => n + 1)} className="text-acid hover:underline linkbtn mono text-xs">reconnect</button>
+              <button onClick={() => { tries.current = 0; setConn("retrying"); setAttempt((n) => n + 1); }} className="text-acid hover:underline linkbtn mono text-xs">reconnect</button>
             </span>
           ) : null}
         {onClose && <button onClick={onClose} className="mono text-xs text-[var(--color-muted)] hover:text-[var(--color-fg)] linkbtn">close</button>}
@@ -451,9 +472,12 @@ function WorkerLogs({ id, worker }) {
   const box = useRef(null);
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [q.data]);
   return (
-    <pre ref={box} className="mono text-[11px] leading-relaxed p-3 h-56 overflow-auto codeblock bg-[var(--color-ink)] border border-[var(--color-line)] rounded m-0 mt-3">
-      {logText(q, "logs", localRuntimeLog)}
-    </pre>
+    <>
+      <StaleLog q={q} />
+      <pre ref={box} className="mono text-[11px] leading-relaxed p-3 h-56 overflow-auto codeblock bg-[var(--color-ink)] border border-[var(--color-line)] rounded m-0 mt-3">
+        {logText(q, "logs", localRuntimeLog)}
+      </pre>
+    </>
   );
 }
 
@@ -533,6 +557,8 @@ function CronRuns({ id, jobId }) {
 export function CronRunLog({ id, jobId, runId }) {
   const q = useQuery({
     queryKey: ["cron-run-log", id, jobId, runId], queryFn: () => getCronRunLog(id, jobId, runId),
+    // The log is stored when the run ends.
+    refetchInterval: (query) => (query.state.data?.status === "running" ? 3000 : false),
   });
   return (
     <pre className="mono text-[11px] leading-relaxed p-3 max-h-72 overflow-auto codeblock bg-[var(--color-ink)] border border-[var(--color-line)] rounded m-0 mb-2">
@@ -655,15 +681,20 @@ export function EnvEditor({ id }) {
   const [rows, setRows] = useState(null);
   const list = rows ?? q.data ?? [];
   const mut = useMutation({
-    mutationFn: () => putEnv(id, list.filter((r) => r.key)),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["env", id] }); setRows(null); },
+    mutationFn: (vars) => putEnv(id, vars),
+    // Show what was saved without waiting for the refetch, which can fail. It is
+    // the list we sent: an empty reply must never empty the editor.
+    onSuccess: (_, vars) => {
+      qc.setQueryData(["env", id], vars); setRows(null);
+      qc.invalidateQueries({ queryKey: ["env", id] });
+    },
   });
   const upd = (i, k, v) => setRows(list.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   const intro = <p className="text-sm text-[var(--color-muted)]">Non-secret environment variables. Redeploy to apply.</p>;
   // Save replaces the whole list on the server. So the editor exists only on
   // top of a read that succeeded: a failed or unfinished read must never look
   // like "no variables", or the next Save deletes them all (#92).
-  if (!q.isSuccess) return (
+  if (!q.data) return (
     <div className="max-w-2xl space-y-3">
       {intro}
       {q.isError
@@ -677,6 +708,7 @@ export function EnvEditor({ id }) {
   return (
     <div className="max-w-2xl space-y-3">
       {intro}
+      {q.isError && <LoadError query={q} what="the environment variables" />}
       {list.map((r, i) => (
         <div key={i} className="flex gap-2">
           <input aria-label="Variable name" className="input mono" value={r.key} placeholder="KEY" onChange={(e) => upd(i, "key", e.target.value)} />
@@ -687,7 +719,7 @@ export function EnvEditor({ id }) {
       ))}
       <div className="flex gap-3 items-center">
         <button onClick={() => setRows([...list, { key: "", value: "" }])} className="text-acid text-sm linkbtn">+ add variable</button>
-        <button onClick={() => mut.mutate()} disabled={mut.isPending} className="btn btn-primary text-sm">{mut.isPending ? "Saving…" : "Save env"}</button>
+        <button onClick={() => mut.mutate(list.filter((r) => r.key))} disabled={mut.isPending} className="btn btn-primary text-sm">{mut.isPending ? "Saving…" : "Save env"}</button>
         <SaveState mut={mut} dirty={rows !== null} />
       </div>
       <MutError mut={mut} fallback="Env was not saved" className="text-sm" />
