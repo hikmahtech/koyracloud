@@ -24,7 +24,8 @@ from koyracloud.cloudflare import Cloudflare
 from koyracloud.config import DEV_SESSION_SECRET as _DEV_SESSION_SECRET, Settings, get_settings
 from koyracloud.crypto import CryptoBox
 from koyracloud.db import Database
-from koyracloud.deployer import ACTIVE_STATUSES, Deployer, fail_orphaned_deploys, is_in_flight, snapshot_active_deploys
+from koyracloud.deployer import (ACTIVE_STATUSES, Deployer, _aware, fail_orphaned_deploys,
+                                 is_in_flight, snapshot_active_deploys)
 from koyracloud.docker_ctl import CLIDockerControl, DockerControl
 from koyracloud.models import (AllowedUser, ApiToken, App, AppAnalytics, AppMember,
                                 AppNotify, AppPin, AppRedis, CronJob, CronRun, Deploy,
@@ -33,7 +34,7 @@ from koyracloud.models import (AllowedUser, ApiToken, App, AppAnalytics, AppMemb
 from koyracloud.schemas import (AllowedUserIn, ApiTokenIn, AppCreate, AppOut, AppUpdate,
                                 DeployOut, DeployTrigger, DnsRecord, DomainIn,
                                 DomainOut, EnvVarIn, RollbackRequest, SecretIn,
-                                WaitlistIn, utc_iso)
+                                WaitlistIn, strip_url_login, utc_iso)
 from koyracloud.stack_render import auto_subdomain, worker_service_name
 
 import re as _re
@@ -46,6 +47,22 @@ SSE_KEEPALIVE_SECONDS = 15.0   # idle time before the deploy log stream sends a 
 # wildcard record: the edge IPs every proxied host in that zone shares.
 _WILDCARD_PROBE = "koyra-wildcard-probe"
 _EMAIL_RE = _re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# The login part of any URL in a log: "://user:password@".
+_URL_LOGIN_RE = _re.compile(r"""://[^/\s"'<>]*@""")
+# The most one log response gives a scoped token. Such a token feeds an AI model
+# that is paid by the character, so the bill is capped here, not in the client.
+SCOPED_LOG_LINES = 200
+SCOPED_LOG_CHARS = 12_000
+LOG_CUT_NOTICE = "[koyra] log cut: only the newest part is shown\n"
+
+
+def cut_log(text: str) -> str:
+    """The newest part of a log, notice included, within the limits above."""
+    lines = text.splitlines()
+    if len(lines) <= SCOPED_LOG_LINES and len(text) <= SCOPED_LOG_CHARS:
+        return text
+    tail = "\n".join(lines[-(SCOPED_LOG_LINES - 1):])
+    return LOG_CUT_NOTICE + tail[-(SCOPED_LOG_CHARS - len(LOG_CUT_NOTICE)):]
 
 
 def _ensure_sqlite_dir(db_url: str) -> None:
@@ -172,34 +189,74 @@ def create_app(
             return True
         return auth.is_allowed(login, settings.allowed_logins)
 
-    def _token_is_admin(name: str) -> bool:
-        """A live token acts as an admin while the admin who made it still is
-        one: dropping someone from KOYRA_ALLOWED_LOGINS also cuts off their
-        tokens."""
+    def _live_token(name: str) -> ApiToken | None:
         with db.session() as s:
             t = s.query(ApiToken).filter_by(name=name, revoked_at=None).first()
-            creator = t.created_by if t else ""
-        return bool(creator) and is_admin(creator)
+        return t if t is not None and not _token_problem(t) else None
 
-    def _token_login(token: str) -> str:
-        """Resolve a bearer token to ``token:<name>``. Never log ``token``."""
+    def _token_problem(t: ApiToken) -> str:
+        """Why this token is refused whatever it calls, or ""."""
+        if t.revoked_at is not None:
+            return "invalid or revoked token"
+        if t.scope != auth.ADMIN_SCOPE and (
+                t.scope not in auth.TOKEN_SCOPES or t.expires_at is None):
+            return "token has no valid scope"
+        if t.expires_at is not None and _aware(t.expires_at) <= dt.datetime.now(dt.timezone.utc):
+            return "token expired"
+        return ""
+
+    def _token_is_admin(name: str) -> bool:
+        """An admin-scope token acts as an admin while the admin who made it
+        still is one: dropping someone from KOYRA_ALLOWED_LOGINS also cuts off
+        their tokens. A token of any other scope is never an admin."""
+        t = _live_token(name)
+        return (t is not None and t.scope == auth.ADMIN_SCOPE
+                and bool(t.created_by) and is_admin(t.created_by))
+
+    def _is_scoped_token(login: str) -> bool:
+        return login.startswith(auth.TOKEN_IDENTITY_PREFIX) and not is_admin(login)
+
+    def _token_app_ids(login: str) -> set[int] | None:
+        """The apps a scoped token may see; None means every app."""
+        t = _live_token(login[len(auth.TOKEN_IDENTITY_PREFIX):])
+        if t is None or t.scope == auth.ADMIN_SCOPE:
+            return set()
+        return None if t.app_ids == "" else set(json.loads(t.app_ids))
+
+    def _check_scope(scope: str, request: Request) -> None:
+        """Default deny: a scoped token reaches only the routes in its list."""
+        route = getattr(request.scope.get("route"), "path", None)
+        if ((request.method, route) not in auth.TOKEN_SCOPES[scope]
+                or (scope == "read" and request.method != "GET")):
+            raise HTTPException(status_code=403, detail="this token may not do that")
+
+    def _token_login(token: str, request: Request) -> str:
+        """Resolve a bearer token to ``token:<name>`` and check that it may make
+        this call. Every authenticated route comes through here. Never log
+        ``token``."""
         now = dt.datetime.now(dt.timezone.utc)
+        hashes = [auth.hash_api_token(token, scope)
+                  for scope in (auth.ADMIN_SCOPE, *auth.TOKEN_SCOPES)]
         with db.session() as s:
-            t = s.query(ApiToken).filter_by(token_sha256=auth.hash_api_token(token)).first()
-            if t is None or t.revoked_at is not None:
+            t = s.query(ApiToken).filter(ApiToken.token_sha256.in_(hashes)).first()
+            if t is None:
                 raise HTTPException(status_code=401, detail="invalid or revoked token")
-            login = auth.TOKEN_IDENTITY_PREFIX + t.name
+            problem = _token_problem(t)
+            if not problem and t.token_sha256 != auth.hash_api_token(token, t.scope):
+                problem = "token has no valid scope"   # the scope column was changed
+            if problem:
+                raise HTTPException(status_code=401, detail=problem)
             last = t.last_used_at
-            if last is not None and last.tzinfo is None:  # SQLite drops the zone
-                last = last.replace(tzinfo=dt.timezone.utc)
             # At most one write a minute per token: every write takes SQLite's
             # write lock (#127), and a script polling a deploy calls often.
-            if last is None or now - last > dt.timedelta(minutes=1):
+            if last is None or now - _aware(last) > dt.timedelta(minutes=1):
                 t.last_used_at = now
                 s.commit()
-        if not is_admin(login):
+        if not t.created_by or not is_admin(t.created_by):
             raise HTTPException(status_code=403, detail="not allowed")
-        return login
+        if t.scope != auth.ADMIN_SCOPE:
+            _check_scope(t.scope, request)
+        return auth.TOKEN_IDENTITY_PREFIX + t.name
 
     def is_member(login: str) -> bool:
         with db.session() as s:
@@ -213,7 +270,7 @@ def create_app(
         # bad token is always a 401, never someone else's session.
         token = auth.bearer_token(request.headers.get("authorization"))
         if token is not None:
-            return _token_login(token)
+            return _token_login(token, request)
         if settings.dev_login:
             return settings.dev_login
         token = request.cookies.get(auth.SESSION_COOKIE)
@@ -242,7 +299,11 @@ def create_app(
     HumanAdminAuth = Depends(current_human_admin)
 
     def can_see(obj: App, login: str) -> bool:
-        """Owner, admin, or a member (teammate) of the app."""
+        """Owner, admin, or a member (teammate) of the app. A scoped token sees
+        the apps on its list and nothing else."""
+        if _is_scoped_token(login):
+            ids = _token_app_ids(login)
+            return ids is None or obj.id in ids
         return (obj.owner_login == login or is_admin(login)
                 or any(m.login == login.lower() for m in obj.members))
 
@@ -250,6 +311,9 @@ def create_app(
         q = s.query(App)
         if is_admin(login):
             return q
+        if _is_scoped_token(login):
+            ids = _token_app_ids(login)
+            return q if ids is None else q.filter(App.id.in_(ids))
         member_of = s.query(AppMember.app_id).filter(AppMember.login == login.lower())
         return q.filter(or_(App.owner_login == login, App.id.in_(member_of)))
 
@@ -272,6 +336,13 @@ def create_app(
         if app is None or not can_see(app, login):
             raise HTTPException(status_code=404, detail="deploy not found")
         return d
+
+    def log_for(login: str, text: str) -> str:
+        """A log as this caller may read it. People and admin tokens get it all;
+        a scoped token gets no URL logins, and only the newest part."""
+        if not _is_scoped_token(login):
+            return text
+        return cut_log(_URL_LOGIN_RE.sub("://", text))
 
     _collect_rl = RateLimiter(limit=600, window=60)   # per IP/min for /_k/e
     _webhook_rl = RateLimiter(limit=60, window=60)     # per IP/min for the webhook
@@ -495,7 +566,12 @@ def create_app(
 
     @app.get("/api/me")
     def me(login: str = Auth):
-        return {"login": login, "is_admin": is_admin(login)}
+        out = {"login": login, "is_admin": is_admin(login)}
+        if login.startswith(auth.TOKEN_IDENTITY_PREFIX):
+            t = _live_token(login[len(auth.TOKEN_IDENTITY_PREFIX):])
+            out |= {"scope": t.scope if t else "",
+                    "expires_at": utc_iso(t.expires_at) if t else None}
+        return out
 
     @app.get("/api/github/repos")
     def github_repos(login: str = Auth):
@@ -558,7 +634,9 @@ def create_app(
     def _token_out(t: ApiToken) -> dict:
         return {"id": t.id, "name": t.name, "created_by": t.created_by,
                 "created_at": utc_iso(t.created_at), "last_used_at": utc_iso(t.last_used_at),
-                "revoked_at": utc_iso(t.revoked_at)}
+                "revoked_at": utc_iso(t.revoked_at), "scope": t.scope,
+                "expires_at": utc_iso(t.expires_at),
+                "app_ids": json.loads(t.app_ids) if t.app_ids else None}   # None = every app
 
     @app.get("/api/tokens")
     def list_tokens(login: str = HumanAdminAuth):
@@ -573,12 +651,21 @@ def create_app(
             # that owns the apps the token creates.
             if s.query(ApiToken).filter_by(name=body.name).first():
                 raise HTTPException(status_code=409, detail="token name already used")
-            t = ApiToken(name=body.name, token_sha256=auth.hash_api_token(token),
-                         created_by=login)
+            app_ids = sorted(set(body.app_ids or []))
+            # Only apps that exist: an unknown id would be a grant on whichever
+            # app is created with it later.
+            if s.query(App).filter(App.id.in_(app_ids)).count() != len(app_ids):
+                raise HTTPException(status_code=400, detail="unknown app in app_ids")
+            days = body.expires_in_days
+            t = ApiToken(name=body.name, scope=body.scope, created_by=login,
+                         token_sha256=auth.hash_api_token(token, body.scope),
+                         expires_at=(dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
+                                     if days else None),
+                         app_ids=json.dumps(app_ids) if app_ids else "")
             s.add(t)
             s.commit()
             out = _token_out(t)
-        logging.warning("api token %s created by %s", body.name, login)
+        logging.warning("api token %s (%s) created by %s", body.name, body.scope, login)
         return {**out, "token": token}
 
     @app.delete("/api/tokens/{token_id}", status_code=204)
@@ -630,8 +717,12 @@ def create_app(
                              "created_at": utc_iso(w.created_at)} for w in rows]}
 
     # ----- apps -----------------------------------------------------------
-    def _app_out(obj: App) -> AppOut:
+    def _app_out(obj: App, login: str) -> AppOut:
         out = AppOut.model_validate(obj)
+        # People and admin tokens get the stored URL: the Settings form sends it
+        # back on save, so a stripped one would overwrite the stored login.
+        if _is_scoped_token(login):
+            out.repo_url = strip_url_login(obj.repo_url)
         out.latest_status = obj.deploys[0].status if obj.deploys else None
         out.last_deployed_at = obj.deploys[0].created_at if obj.deploys else None
         primary = next((d for d in obj.domains if d.is_primary), None) \
@@ -777,7 +868,7 @@ def create_app(
     @app.get("/api/apps", response_model=list[AppOut])
     def list_apps(login: str = Auth):
         with db.session() as s:
-            return [_app_out(a) for a in visible_apps(s, login).order_by(App.name).all()]
+            return [_app_out(a, login) for a in visible_apps(s, login).order_by(App.name).all()]
 
     @app.post("/api/apps", response_model=AppOut, status_code=201)
     def create_app_route(body: AppCreate, login: str = Auth):
@@ -797,7 +888,7 @@ def create_app(
             s.add(AppAnalytics(app_id=obj.id, token=analytics.new_token(), enabled=True))
             s.add(AppNotify(app_id=obj.id, owner_login=login, notify_email=""))
             s.commit()
-            return _app_out(obj)
+            return _app_out(obj, login)
 
     @app.patch("/api/apps/{app_id}", response_model=AppOut)
     def update_app(app_id: int, body: AppUpdate, login: str = Auth):
@@ -843,7 +934,7 @@ def create_app(
                 elif not body.pinned and obj.pin is not None:
                     obj.pin = None
             s.commit()
-            return _app_out(obj)
+            return _app_out(obj, login)
 
     @app.get("/api/apps/status")
     def apps_status(login: str = Auth):
@@ -862,7 +953,7 @@ def create_app(
     @app.get("/api/apps/{app_id}", response_model=AppOut)
     def get_app(app_id: int, login: str = Auth):
         with db.session() as s:
-            return _app_out(get_app_or_404(app_id, s, login))
+            return _app_out(get_app_or_404(app_id, s, login), login)
 
     @app.delete("/api/apps/{app_id}", status_code=204)
     def delete_app(app_id: int, login: str = Auth):
@@ -877,6 +968,10 @@ def create_app(
             redis_user = ar.username if ar else ""
             if ar:
                 s.delete(ar)
+            # SQLite can give a deleted app's id to the next new app, and a token
+            # must not inherit that one.
+            for t in s.query(ApiToken).filter(ApiToken.app_ids != "").all():
+                t.app_ids = json.dumps([i for i in json.loads(t.app_ids) if i != app_id])
             s.delete(obj)
             s.commit()
         try:  # best-effort teardown; never block the delete on swarm state
@@ -1057,7 +1152,8 @@ def create_app(
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login)
             name = obj.name
-        return {"logs": docker.service_logs(_service_name(name), min(max(tail, 10), 1000))}
+        return {"logs": log_for(login, docker.service_logs(
+            _service_name(name), min(max(tail, 10), 1000)))}
 
     @app.get("/api/apps/{app_id}/uptime")
     def app_uptime(app_id: int, login: str = Auth):
@@ -1178,7 +1274,7 @@ def create_app(
             obj = get_app_or_404(app_id, s, login)
             name = obj.name
         svc = f"koyra-{name}_{worker_service_name(name, worker)}"
-        return {"logs": docker.service_logs(svc, min(max(tail, 10), 1000))}
+        return {"logs": log_for(login, docker.service_logs(svc, min(max(tail, 10), 1000)))}
 
     @app.get("/api/apps/{app_id}/cron/{job_id}/runs")
     def cron_runs(app_id: int, job_id: int, limit: int = 20, login: str = Auth):
@@ -1199,7 +1295,8 @@ def create_app(
             r = s.get(CronRun, run_id)
             if r is None or r.cron_job_id != job_id:
                 raise HTTPException(status_code=404, detail="run not found")
-            return {"status": r.status, "exit_code": r.exit_code, "log": r.log or ""}
+            return {"status": r.status, "exit_code": r.exit_code,
+                    "log": log_for(login, r.log or "")}
 
     @app.post("/api/apps/{app_id}/cron/{job_id}/run", status_code=202)
     def cron_run_now(app_id: int, job_id: int, login: str = Auth):
@@ -1237,7 +1334,7 @@ def create_app(
     def get_deploy_log(deploy_id: int, login: str = Auth):
         with db.session() as s:
             d = owned_deploy_or_404(deploy_id, s, login)
-            return {"status": d.status, "log": d.log or ""}
+            return {"status": d.status, "log": log_for(login, d.log or "")}
 
     @app.get("/api/deploys/{deploy_id}/logs")
     def stream_deploy_logs(deploy_id: int, login: str = Auth):

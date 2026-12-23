@@ -190,8 +190,8 @@ member still has to be on the allowlist to sign in at all.
 `Authorization: Bearer koyra_…` instead of a session cookie. An admin signed in
 on the Team page creates one (`POST /api/tokens`) and sees its value once; only
 its sha256 is stored. `current_login` resolves a bearer token to the identity
-`token:<name>`, which acts as an admin for as long as the token is not revoked
-and the admin who created it is still in `KOYRA_ALLOWED_LOGINS`. A bad or
+`token:<name>`. The token works for as long as it is not revoked or expired and
+the admin who created it is still in `KOYRA_ALLOWED_LOGINS`. A bad, expired or
 revoked token is a 401, even with `KOYRA_DEV_LOGIN` set. Apps a token creates
 are owned by `token:<name>`; names are never reused, revoked tokens included.
 Tokens cannot create, list or revoke tokens, nor invite or remove members
@@ -199,6 +199,34 @@ Tokens cannot create, list or revoke tokens, nor invite or remove members
 itself or leave behind a login that outlives its revocation. The token is accepted only
 in the header, never in the query string, so it stays out of access logs; the
 control plane logs a token's name on create and revoke, never its value.
+
+Every token has a **scope**, chosen when it is made (there is no default):
+
+- `admin`: acts as an admin. Tokens made before scopes existed are `admin`
+  tokens and work as before. An expiry is optional.
+- `read`: for monitoring and AI tools. It must expire within 90 days. It can call
+  only the routes listed in `auth.TOKEN_SCOPES`: the app list and details,
+  status, uptime, workers, cron jobs and runs, deploys, and logs. Everything
+  else is a 403, whether it is a read or a write.
+
+A `read` token cannot see env values, secret names, members, notification
+emails, analytics, domains, the invite list, the waitlist or other tokens. It is
+not an admin (`is_admin` is false), so it is refused again behind the route list.
+A new API route is closed to it until someone adds the route to the list, and
+`tests/test_token_scopes.py` fails until the route is classified.
+
+A `read` token can be limited to some apps (`app_ids`). Other apps are a 404. If
+all its apps are deleted it sees none; it does not fall back to all of them.
+
+What a `read` token gets is also trimmed. A login inside a repo URL
+(`https://user:token@host/...`) is removed; admins and the dashboard still see
+the stored URL, because the Settings form sends it back on save. A log response
+holds at most the newest 200 lines and 12,000 characters, and says when it was
+cut.
+
+**Logs can hold private text**: whatever the app prints, and whatever visitors
+send it. Treat a `read` token as able to see it. Leave an app off the token's
+list if that is not acceptable.
 
 ---
 

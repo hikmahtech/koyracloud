@@ -26,6 +26,32 @@ GITHUB_USER = "https://api.github.com/user"
 API_TOKEN_PREFIX = "koyra_"
 TOKEN_IDENTITY_PREFIX = "token:"
 
+# What a token may call. An "admin" token acts as the admin who made it. Every
+# other scope is an allow-list of (method, route template): a route that is not
+# listed is refused, so a new route is closed to it until someone adds it here
+# (tests/test_token_scopes.py fails until then). List a route by what it does,
+# not by its method: GET .../analytics writes a row, GET .../logs holds a thread,
+# GET .../env returns plain values.
+ADMIN_SCOPE = "admin"
+TOKEN_SCOPES: dict[str, frozenset[tuple[str, str]]] = {
+    "read": frozenset({
+        ("GET", "/api/me"),
+        ("GET", "/api/apps"),
+        ("GET", "/api/apps/status"),
+        ("GET", "/api/apps/{app_id}"),
+        ("GET", "/api/apps/{app_id}/status"),
+        ("GET", "/api/apps/{app_id}/uptime"),
+        ("GET", "/api/apps/{app_id}/background"),
+        ("GET", "/api/apps/{app_id}/deploys"),
+        ("GET", "/api/apps/{app_id}/runtime-logs"),
+        ("GET", "/api/apps/{app_id}/workers/{worker}/logs"),
+        ("GET", "/api/apps/{app_id}/cron/{job_id}/runs"),
+        ("GET", "/api/apps/{app_id}/cron/{job_id}/runs/{run_id}/log"),
+        ("GET", "/api/deploys/{deploy_id}"),
+        ("GET", "/api/deploys/{deploy_id}/log"),
+    }),
+}
+
 
 def is_allowed(login: str, allowed_logins: list[str]) -> bool:
     """A login is allowed only if it appears in the allowlist (case-insensitive).
@@ -108,7 +134,13 @@ def new_api_token() -> str:
     return API_TOKEN_PREFIX + secrets.token_urlsafe(32)
 
 
-def hash_api_token(token: str) -> str:
+def hash_api_token(token: str, scope: str = ADMIN_SCOPE) -> str:
+    """What the database stores. The scope is part of the hash for every scope
+    but admin, so a changed ``scope`` column cannot promote a token, and a
+    release from before scopes (which made every token an admin) does not know
+    a scoped token after a rollback."""
+    if scope != ADMIN_SCOPE:
+        token = f"{scope}:{token}"
     return hashlib.sha256(token.encode()).hexdigest()
 
 

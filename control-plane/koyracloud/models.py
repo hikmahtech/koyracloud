@@ -318,7 +318,7 @@ class ApiToken(Base):
     Only the sha256 of the token is stored; the token itself is shown once, at
     creation. The caller's identity is ``token:<name>``, so ``name`` is unique
     for good, revoked rows included. Created and revoked by admins on the Team
-    page; a token created by an admin acts as an admin."""
+    page. ``scope`` decides what it may do: see ``auth.TOKEN_SCOPES``."""
     __tablename__ = "api_tokens"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -328,3 +328,11 @@ class ApiToken(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
     last_used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # "admin" or a key of auth.TOKEN_SCOPES. The default "" is refused, so a row
+    # written without a scope by mistake is useless, not an admin.
+    scope: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    # Required for every scope but admin. Null on an admin token: no expiry.
+    expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # "" = every app, else a JSON list of the app ids the token may see. "[]" is
+    # no app at all: deleting a token's last app must not open up the others.
+    app_ids: Mapped[str] = mapped_column(Text, default="", server_default="")
