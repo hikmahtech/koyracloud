@@ -41,7 +41,9 @@ FROM base
 # git: clone consumer repos. docker CLI: drive the swarm via the mounted socket
 # (client only — no daemon, no plugins). pip goes: the venv is built by uv and
 # nothing installs packages at run time.
-RUN set -eux; \
+# CI passes the current week, so its layer cache cannot hold back Debian fixes.
+ARG APT_WEEK=""
+RUN set -eux; : "packages as of week ${APT_WEEK:-unset}"; \
     apt-get update; \
     apt-get install -y --no-install-recommends git ca-certificates; \
     git config --system --add safe.directory '*'; \
