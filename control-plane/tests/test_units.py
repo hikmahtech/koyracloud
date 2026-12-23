@@ -797,21 +797,32 @@ def test_backup_fails_when_the_backup_disk_is_not_mounted(tmp_path, capsys):
     db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
     assert backup.BackupLoop(db, bdir, 43200, 3).tick()
     disk = bdir.rename(tmp_path / "unmounted")
-    bdir.mkdir()                                  # the bare mount point
+    bdir.mkdir()                                  # the bare mount point, with a
+    hidden = bdir / "koyracloud-20250101-000000.db"   # snapshot from an old outage
+    hidden.write_bytes(b"x")
 
     loop = backup.BackupLoop(db, bdir, 43200, 3)  # as after a reboot
     os.utime(loop.record, (time.time() - 90000,) * 2)
     loop.load_existing()
     assert not loop.tick() and "is its disk mounted" in capsys.readouterr().out
     assert loop.age_seconds() >= 90000 and loop.snapshots == 0
-    assert list(bdir.iterdir()) == []             # nothing written under the mount
+    assert list(bdir.iterdir()) == [hidden]       # nothing written under the mount
 
+    hidden.unlink()
     bdir.rmdir()
     disk.rename(bdir)                             # mounted again
     assert loop.tick() and loop.snapshots >= 1 and loop.age_seconds() < 60
 
     # A newly configured directory starts empty, and that is fine.
     assert backup.BackupLoop(db, tmp_path / "new", 43200, 3).tick()
+
+
+def test_unwritable_record_does_not_fail_a_good_backup(tmp_path, capsys):
+    db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
+    loop = backup.BackupLoop(db, bdir, 43200, 3)
+    loop.record.with_name(loop.record.name + ".tmp").mkdir()   # write fails
+    assert loop.tick() and loop.tick() and loop.age_seconds() < 60
+    assert "could not write" in capsys.readouterr().out
 
 
 def test_undeletable_old_snapshot_does_not_fail_the_backup(tmp_path, capsys):

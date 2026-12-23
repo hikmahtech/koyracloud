@@ -9,6 +9,7 @@ DB path comes from $DB_URL, snapshot dir from $KOYRA_BACKUP_DIR (else <db>/backu
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import os
 import shutil
@@ -128,8 +129,8 @@ class BackupLoop:
         self.interval_s = interval_s
         self.keep = keep
         self._stop = threading.Event()
-        # Written beside the DB (local disk) after each good backup: the backup
-        # directory. Its mtime is the time of the last good backup.
+        # Written beside the DB (local disk) after each good backup: the path of
+        # that snapshot. Its mtime is the time of the last good backup.
         self.record = db_file.with_name(db_file.name + ".backup-dir")
         # Kept in memory, not read from the directory on each scrape: a dead NFS
         # mount would hang /metrics. The start time stands in until run() has
@@ -141,34 +142,54 @@ class BackupLoop:
         """Seconds since the last good backup, or since start if there is none."""
         return max(0, int(time.time() - self._since))
 
-    def _recorded(self) -> bool:
-        """True when a good backup was made to this same directory before."""
-        return self.record.exists() and self.record.read_text() == str(self.backup_dir)
+    def _last_recorded(self) -> Path | None:
+        """The last good snapshot, if it was written to this same directory."""
+        if not self.record.exists():
+            return None
+        last = Path(self.record.read_text())
+        return last if last.parent == self.backup_dir else None
+
+    def _write_record(self, dest: Path) -> None:
+        tmp = self.record.with_name(self.record.name + ".tmp")
+        try:
+            tmp.write_text(str(dest))
+            tmp.replace(self.record)
+        except OSError as e:   # the snapshot itself is good
+            print(f"[koyra:backup] could not write {self.record}: {e}", flush=True)
+            # A stale record would name a snapshot that gets pruned later.
+            with contextlib.suppress(OSError):
+                self.record.unlink(missing_ok=True)
 
     def load_existing(self) -> None:
         """Take the age from the last good backup, so restarts while backups
         fail don't keep resetting it."""
         try:
-            if self._recorded():
+            last = self._last_recorded()
+            if last:
                 self._since = self.record.stat().st_mtime
             snaps = sorted(self.backup_dir.glob("koyracloud-*.db"))
             self.snapshots = len(snaps)
-            if snaps and not self._recorded():
+            if snaps and not last:
                 self._since = snaps[-1].stat().st_mtime
         except OSError as e:
             print(f"[koyra:backup] cannot read {self.backup_dir}: {e}", flush=True)
 
     def tick(self) -> bool:
         try:
-            if self._recorded() and latest_backup(self.backup_dir) is None:
+            last = self._last_recorded()
+            if last and not last.exists():
                 # Writing now would fill the disk under the mount point and
-                # report success for a backup that is lost with this node.
+                # report success for a backup that is lost with this node. Look
+                # for that very file: older ones may lie under the mount point.
                 self.snapshots = 0
                 raise RuntimeError(
-                    f"{self.backup_dir} held snapshots before and is now empty; is its "
-                    f"disk mounted? If you emptied it on purpose, delete {self.record}")
+                    f"the last snapshot, {last}, is gone; is its disk mounted? If you "
+                    f"deleted it on purpose, delete {self.record} too")
+            if not last and latest_backup(self.backup_dir) is None:
+                print(f"[koyra:backup] {self.backup_dir} has no snapshots yet; if it "
+                      "should, check that its disk is mounted", flush=True)
             dest = backup_once(self.db_file, self.backup_dir, self.keep)
-            self.record.write_text(str(self.backup_dir))
+            self._write_record(dest)
             self._since = time.time()
             self.snapshots = len(list(self.backup_dir.glob("koyracloud-*.db")))
         except Exception as e:  # noqa: BLE001 — never let backup kill the loop

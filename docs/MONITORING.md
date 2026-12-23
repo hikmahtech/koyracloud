@@ -43,7 +43,7 @@ counts that must stay internal — keep `/metrics` off any public ingress.
 | `koyracloud_redis_up` | gauge | — | control plane can reach the shared Redis (omitted if Redis isn't configured) |
 | `koyracloud_redis_acl_users_missing` | gauge | — | apps whose Redis user is missing, so they cannot log in. The control plane restores them within a minute; a value that stays above 0 means the restore fails (omitted if Redis can't be reached) |
 | `koyracloud_backup_age_seconds` | gauge | — | seconds since the last good DB backup, or since start if there is none yet (SQLite only). Alert when it passes about two intervals |
-| `koyracloud_backup_snapshots` | gauge | — | snapshots in the backup directory. 0 after there were some means its disk is probably not mounted; backups then fail until it is |
+| `koyracloud_backup_snapshots` | gauge | — | snapshots in the backup directory. 0 after there were some means the last one is gone, probably because its disk is not mounted; backups then fail until it is back |
 | `koyracloud_app_views_total` | counter | `app` | pageviews from the built-in analytics beacon (all time) |
 | `koyracloud_app_visitors_24h` | gauge | `app` | unique cookieless visitors in the last 24h |
 
