@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 vi.mock("../api", () => ({ getEnv: vi.fn(), putEnv: vi.fn(), getCronRunLog: vi.fn(), getRuntimeLogs: vi.fn() }));
 import { getEnv, putEnv, getCronRunLog, getRuntimeLogs } from "../api";
-import { EnvEditor, LiveLogs, CronRunLog, RuntimeLogs } from "./AppDetail.jsx";
+import { EnvEditor, LiveLogs, CronRunLog, RuntimeLogs, pollDeploys } from "./AppDetail.jsx";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 let root, host;
@@ -87,6 +87,15 @@ describe("a failed refresh keeps what is on screen", () => {
     expect(host.querySelector("pre").textContent).toContain("the crash trace");
     expect(host.textContent).toContain("could not refresh");
   });
+});
+
+it("polls the deploy history while any deploy is running, whichever log is open", () => {
+  const old = { id: 1, status: "live" };
+  expect(pollDeploys([{ id: 2, status: "building" }, old], null)).toBe(true);   // pane closed
+  expect(pollDeploys([{ id: 2, status: "building" }, old], old)).toBe(true);    // older log open
+  expect(pollDeploys([old], { id: 2 })).toBe(true);                             // just started
+  expect(pollDeploys([{ id: 2, status: "failed" }, old], old)).toBe(false);
+  expect(pollDeploys(undefined, null)).toBe(false);
 });
 
 describe("log panes (#103)", () => {

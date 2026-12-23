@@ -17,6 +17,11 @@ import { fmtClock, fmtDuration, fmtFull, fmtIn, zoneName, localDeployLog, localR
 const TABS = ["deploys", "background", "analytics", "logs", "domains", "env", "secrets", "settings"];
 const DONE = ["live", "failed", "rolled_back", "superseded"];   // a deploy that will not change again
 
+export function pollDeploys(deploys, live) {
+  if (!deploys) return false;
+  return deploys.some((d) => !DONE.includes(d.status)) || (!!live && !deploys.some((d) => d.id === live.id));
+}
+
 export default function AppDetail() {
   const { id } = useParams();
   const qc = useQueryClient();
@@ -36,10 +41,13 @@ export default function AppDetail() {
   });
   const deploysQ = useQuery({
     queryKey: ["deploys", id], queryFn: () => listDeploys(id),
-    // Poll only while the open deploy is still running.
-    refetchInterval: (query) =>
-      live && !DONE.includes(query.state.data?.find((d) => d.id === live.id)?.status) ? 2000 : false,
+    // Poll while any deploy is running, whichever log is open, or while the one
+    // just started is not in the list yet.
+    refetchInterval: (query) => pollDeploys(query.state.data, live) ? 2000 : false,
   });
+  const running = pollDeploys(deploysQ.data, live);
+  // The app's own status changes when a deploy starts or ends.
+  useEffect(() => { qc.invalidateQueries({ queryKey: ["app", id] }); }, [running]);
 
   const deployMut = useMutation({
     mutationFn: () => triggerDeploy(id),
