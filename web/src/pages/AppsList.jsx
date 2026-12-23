@@ -48,7 +48,7 @@ export default function AppsList() {
 
   return (
     <div>
-      <div className="flex items-end justify-between mb-7">
+      <div className="flex items-end justify-between gap-3 mb-7">
         <div>
           <div className="eyebrow">Dashboard</div>
           <h1 className="font-display text-3xl mt-2">Apps</h1>
@@ -65,9 +65,9 @@ export default function AppsList() {
         <div className="grid gap-3">
           {apps.map((app) => (
             <Link key={app.id} to={`/apps/${app.id}`}
-                  className="card p-5 flex items-center justify-between hover:border-[var(--color-line-strong)] transition no-underline text-[var(--color-fg)]">
+                  className="card p-5 min-w-0 flex items-center justify-between flex-wrap gap-x-5 gap-y-2 hover:border-[var(--color-line-strong)] transition no-underline text-[var(--color-fg)]">
               <div className="min-w-0">
-                <div className="font-display text-lg">{app.name}</div>
+                <div className="font-display text-lg break-words">{app.name}</div>
                 {app.primary_host ? (
                   <div className="mono text-xs text-[var(--color-muted)] mt-1 truncate">{app.primary_host}</div>
                 ) : (

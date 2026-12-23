@@ -17,6 +17,7 @@
   --color-acid: #4f7cff;
   --color-acid-dim: #6f93ff;
   --color-danger: #ff6b6b;
+  --color-warn: #febc2e;
   --color-nav: rgba(11, 15, 23, 0.72);
   --color-dot-grid: rgba(255, 255, 255, 0.05);
   --color-glow: rgba(79, 124, 255, 0.16);
@@ -37,6 +38,7 @@
   --color-acid: #3b5bdb;
   --color-acid-dim: #3349c0;
   --color-danger: #dc2626;
+  --color-warn: #a16207;   /* #febc2e is 1.6:1 on white; this is 4.9:1 */
   --color-nav: rgba(248, 250, 252, 0.78);
   --color-dot-grid: rgba(15, 23, 42, 0.06);
   --color-glow: rgba(59, 91, 219, 0.1);
@@ -94,6 +96,8 @@ h1, h2, h3, .font-display { font-family: var(--font-display); letter-spacing: -0
 .btn-danger:hover { background: rgba(220,38,38,.1); }
 /* Bare text-link button reset; pair with text-color/size utilities at the call site. */
 .linkbtn { background: transparent; border: 0; cursor: pointer; }
+.btn:disabled, .linkbtn:disabled { opacity: .5; cursor: not-allowed; }
+.btn:disabled:hover { box-shadow: none; }
 
 /* Surfaces */
 .card {

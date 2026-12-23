@@ -60,7 +60,7 @@ export default function Docs() {
           </div>
         </aside>
 
-        <article className="max-w-3xl prose-koyra">
+        <article className="max-w-3xl min-w-0 prose-koyra">
           <div className="eyebrow">Get started</div>
           <h1 className="font-display text-4xl mt-3 mb-2">Deploy a repo</h1>
           <p className="text-[var(--color-muted)]">

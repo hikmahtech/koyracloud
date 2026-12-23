@@ -6,17 +6,21 @@ import {
   listApiTokens, createApiToken, revokeApiToken,
 } from "../api";
 import Time from "../components/Time.jsx";
+import { MutError, LoadError } from "../components/Errors.jsx";
 
 export default function Team() {
   const qc = useQueryClient();
-  const { data, isLoading, isError } = useQuery({ queryKey: ["allowed-users"], queryFn: listAllowedUsers });
+  const q = useQuery({ queryKey: ["allowed-users"], queryFn: listAllowedUsers });
+  const { data, isLoading, isError } = q;
   const [login, setLogin] = useState("");
   const inval = () => qc.invalidateQueries({ queryKey: ["allowed-users"] });
   const addMut = useMutation({ mutationFn: () => addAllowedUser(login), onSuccess: () => { setLogin(""); inval(); } });
   const delMut = useMutation({ mutationFn: (l) => removeAllowedUser(l), onSuccess: inval });
 
   if (isLoading) return <p className="mono text-[var(--color-muted)]">loading…</p>;
-  if (isError) return <p className="text-[var(--color-danger)]">Admins only.</p>;
+  if (isError) return q.error?.response?.status === 403
+    ? <p className="text-[var(--color-danger)]">Admins only.</p>
+    : <LoadError query={q} what="the team" />;
 
   return (
     <div className="max-w-2xl">
@@ -61,7 +65,8 @@ export default function Team() {
               <span className="mono text-sm">@{m.login}</span>
               <div className="flex items-center gap-3">
                 {m.added_by && <span className="mono text-xs text-[var(--color-muted)]">invited by @{m.added_by}</span>}
-                <button onClick={() => delMut.mutate(m.login)} className="text-xs text-[var(--color-danger)] hover:underline linkbtn">remove</button>
+                <button onClick={() => { if (confirm(`Remove @${m.login}? They can no longer sign in to this instance.`)) delMut.mutate(m.login); }}
+                        className="text-xs text-[var(--color-danger)] hover:underline linkbtn">remove</button>
               </div>
             </div>
           ))}
@@ -74,7 +79,8 @@ export default function Team() {
           <input aria-label="GitHub login" value={login} onChange={(e) => setLogin(e.target.value)} placeholder="github-login" className="input mono" />
           <button disabled={!login || addMut.isPending} className="btn btn-primary shrink-0">Invite</button>
         </form>
-        {addMut.isError && <p className="text-[var(--color-danger)] text-sm mt-2">{addMut.error?.response?.data?.detail || "Failed"}</p>}
+        <MutError mut={addMut} fallback="Invite failed" className="text-sm mt-2" />
+        <MutError mut={delMut} fallback="Member was not removed" className="text-sm mt-2" />
       </section>
 
       <ApiTokens />
@@ -82,17 +88,12 @@ export default function Team() {
   );
 }
 
-// A 422's detail is a list of field errors; a 409's is a string.
-const errorText = (err) => {
-  const d = err?.response?.data?.detail;
-  return (Array.isArray(d) ? d[0]?.msg : d) || "Failed";
-};
-
 // Service tokens for scripts (Authorization: Bearer <token>). A token acts as
 // the admin who made it; the server shows its value once, at creation.
 function ApiTokens() {
   const qc = useQueryClient();
-  const { data: tokens = [] } = useQuery({ queryKey: ["api-tokens"], queryFn: listApiTokens });
+  const q = useQuery({ queryKey: ["api-tokens"], queryFn: listApiTokens });
+  const tokens = q.data || [];
   const [name, setName] = useState("");
   const [created, setCreated] = useState(null);
   const inval = () => qc.invalidateQueries({ queryKey: ["api-tokens"] });
@@ -118,7 +119,7 @@ function ApiTokens() {
       )}
       <div className="card divide-y divide-[var(--color-line)]">
         {tokens.map((t) => (
-          <div key={t.id} className="flex items-center justify-between px-4 py-3">
+          <div key={t.id} className="flex items-center justify-between flex-wrap gap-x-3 gap-y-1 px-4 py-3">
             <span className={`mono text-sm ${t.revoked_at ? "line-through text-[var(--color-muted)]" : ""}`}>{t.name}</span>
             <div className="flex items-center gap-3">
               <span className="mono text-xs text-[var(--color-muted)]">
@@ -126,12 +127,15 @@ function ApiTokens() {
               </span>
               {t.revoked_at
                 ? <span className="mono text-xs text-[var(--color-muted)]">revoked</span>
-                : <button onClick={() => revokeMut.mutate(t.id)} className="text-xs text-[var(--color-danger)] hover:underline linkbtn">revoke</button>}
+                : <button onClick={() => { if (confirm(`Revoke token ${t.name}? Scripts that use it stop working. This cannot be undone.`)) revokeMut.mutate(t.id); }}
+                          className="text-xs text-[var(--color-danger)] hover:underline linkbtn">revoke</button>}
             </div>
           </div>
         ))}
-        {tokens.length === 0 && <div className="px-4 py-3 mono text-sm text-[var(--color-muted)]">No tokens yet.</div>}
+        {q.isSuccess && tokens.length === 0 && <div className="px-4 py-3 mono text-sm text-[var(--color-muted)]">No tokens yet.</div>}
       </div>
+      {q.isError && <div className="mt-2"><LoadError query={q} what="API tokens" /></div>}
+      <MutError mut={revokeMut} fallback="Token was not revoked" className="text-sm mt-2" />
       <p className="mono text-[11px] text-[var(--color-muted)] mt-2">
         For scripts: send <span className="text-acid">Authorization: Bearer &lt;token&gt;</span>. A token
         acts as an admin until revoked, or until the admin who made it leaves KOYRA_ALLOWED_LOGINS.
@@ -140,7 +144,7 @@ function ApiTokens() {
         <input aria-label="Token name" value={name} onChange={(e) => setName(e.target.value)} placeholder="token-name" className="input mono" />
         <button disabled={!name || addMut.isPending} className="btn btn-primary shrink-0">Create token</button>
       </form>
-      {addMut.isError && <p className="text-[var(--color-danger)] text-sm mt-2">{errorText(addMut.error)}</p>}
+      <MutError mut={addMut} fallback="Token was not created" className="text-sm mt-2" />
     </section>
   );
 }

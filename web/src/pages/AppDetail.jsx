@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useParams, useNavigate, Link } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   getApp, listDeploys, triggerDeploy, rollback, updateApp, deleteApp,
@@ -15,11 +15,15 @@ import Time from "../components/Time.jsx";
 import { fmtClock, fmtDuration, fmtFull, fmtIn, zoneName, localDeployLog, localRuntimeLog } from "../time";
 
 const TABS = ["deploys", "background", "analytics", "logs", "domains", "env", "secrets", "settings"];
+const DONE = ["live", "failed", "rolled_back", "superseded"];   // a deploy that will not change again
 
 export default function AppDetail() {
   const { id } = useParams();
   const qc = useQueryClient();
-  const [tab, setTab] = useState("deploys");
+  // The tab lives in the URL (?tab=env): a reload keeps it, Back works, a link can point at it.
+  const [params, setParams] = useSearchParams();
+  const tab = TABS.includes(params.get("tab")) ? params.get("tab") : "deploys";
+  const setTab = (t) => setParams(t === "deploys" ? {} : { tab: t });
   const [live, setLive] = useState(null);   // the deploy whose log is open
 
   const appQ = useQuery({ queryKey: ["app", id], queryFn: () => getApp(id) });
@@ -32,7 +36,9 @@ export default function AppDetail() {
   });
   const deploysQ = useQuery({
     queryKey: ["deploys", id], queryFn: () => listDeploys(id),
-    refetchInterval: live ? 2000 : false,
+    // Poll only while the open deploy is still running.
+    refetchInterval: (query) =>
+      live && !DONE.includes(query.state.data?.find((d) => d.id === live.id)?.status) ? 2000 : false,
   });
 
   const deployMut = useMutation({
@@ -78,22 +84,25 @@ export default function AppDetail() {
         </div>
       </div>
 
-      {live && <LiveLogs deploy={live} onDone={() => {
+      {live && <LiveLogs deploy={live} onClose={() => setLive(null)} onDone={() => {
         qc.invalidateQueries({ queryKey: ["app", id] });
         qc.invalidateQueries({ queryKey: ["deploys", id] });
       }} />}
 
-      <div className="flex gap-1 border-b border-[var(--color-line)] mb-6">
+      <div role="tablist" className="flex flex-wrap gap-x-1 border-b border-[var(--color-line)] mb-6">
         {TABS.map((t) => (
-          <button key={t} onClick={() => setTab(t)}
-                  className={`px-4 py-2.5 text-sm capitalize linkbtn -mb-px border-b-2 ${
+          <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
+                  className={`px-3 sm:px-4 py-2.5 text-sm capitalize linkbtn -mb-px border-b-2 ${
                     tab === t ? "border-[var(--color-acid)] text-[var(--color-fg)]" : "border-transparent text-[var(--color-muted)] hover:text-[var(--color-fg)]"
                   }`}>{t}</button>
         ))}
       </div>
 
       {tab === "deploys" && (deploysQ.isSuccess
-        ? <DeployHistory deploys={deploysQ.data} onRollback={(d) => rollbackMut.mutate(d)} />
+        ? <DeployHistory deploys={deploysQ.data} openId={live?.id} onLog={setLive} onRollback={(d) => {
+            if (confirm(`Redeploy commit ${d.commit.slice(0, 12)} from deploy #${d.id}? It replaces what is live now.`))
+              rollbackMut.mutate(d.id);
+          }} />
         : deploysQ.isError ? <LoadError query={deploysQ} what="deploys" />
         : <p className="mono text-[var(--color-muted)]">loading…</p>)}
       {tab === "background" && <BackgroundTab id={id} />}
@@ -259,13 +268,15 @@ function logText(q, field, local = (text) => text) {
   return q.data[field] ? local(q.data[field]) : "(no output)";
 }
 
-export function LiveLogs({ deploy, onDone }) {
+export function LiveLogs({ deploy, onDone, onClose }) {
   const deployId = deploy.id;
   const [lines, setLines] = useState([]);
   const [done, setDone] = useState(null);
   const [conn, setConn] = useState("connecting");   // connecting | open | retrying | closed
   const [attempt, setAttempt] = useState(0);
   const box = useRef(null);
+  const pane = useRef(null);
+  useEffect(() => { pane.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }, [deployId]);
   useEffect(() => {
     setLines([]); setDone(null); setConn("connecting");
     const es = new EventSource(`/api/deploys/${deployId}/logs`);
@@ -280,19 +291,20 @@ export function LiveLogs({ deploy, onDone }) {
   }, [deployId, attempt]);
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [lines]);
   return (
-    <div className="card overflow-hidden mb-7">
-      <div className="px-4 py-2.5 border-b border-[var(--color-line)] flex items-center justify-between gap-3 flex-wrap">
-        <span className="mono text-xs text-[var(--color-muted)]">
+    <div ref={pane} className="card overflow-hidden mb-7 scroll-mt-20">
+      <div className="px-4 py-2.5 border-b border-[var(--color-line)] flex items-center gap-3 flex-wrap">
+        <span className="mono text-xs text-[var(--color-muted)] mr-auto">
           deploy #{deployId} · started <Time value={deploy.created_at} /> · times {zoneName(deploy.created_at || undefined)}
         </span>
         {done ? <StatusBadge status={done} />
-          : conn === "retrying" ? <span role="status" className="mono text-xs" style={{ color: "#febc2e" }}>connection lost · reconnecting…</span>
+          : conn === "retrying" ? <span role="status" className="mono text-xs" style={{ color: "var(--color-warn)" }}>connection lost · reconnecting…</span>
           : conn === "closed" ? (
             <span role="alert" className="mono text-xs text-[var(--color-danger)]">
               log stream closed · this log may be incomplete ·{" "}
               <button onClick={() => setAttempt((n) => n + 1)} className="text-acid hover:underline linkbtn mono text-xs">reconnect</button>
             </span>
           ) : null}
+        {onClose && <button onClick={onClose} className="mono text-xs text-[var(--color-muted)] hover:text-[var(--color-fg)] linkbtn">close</button>}
       </div>
       <pre ref={box} className="mono text-[12px] leading-relaxed p-4 h-64 overflow-auto codeblock m-0">
         {localDeployLog(lines, deploy.created_at).join("\n") || (done ? "(no output)" : "waiting for logs…")}
@@ -301,11 +313,11 @@ export function LiveLogs({ deploy, onDone }) {
   );
 }
 
-function DeployHistory({ deploys, onRollback }) {
+function DeployHistory({ deploys, openId, onLog, onRollback }) {
   if (deploys.length === 0) return <p className="mono text-sm text-[var(--color-muted)]">No deploys yet — hit Deploy.</p>;
   return (
-    <div className="card overflow-hidden">
-      <table className="w-full text-sm">
+    <div className="card overflow-x-auto">
+      <table className="w-full min-w-[42rem] text-sm">
         <thead><tr className="text-left mono text-xs text-[var(--color-muted)]">
           <th className="px-4 py-3">#</th><th>Status</th><th>When</th><th>Took</th><th>Ref</th><th>Commit</th><th></th>
         </tr></thead>
@@ -318,9 +330,13 @@ function DeployHistory({ deploys, onRollback }) {
               <td className="mono text-xs text-[var(--color-muted)] whitespace-nowrap">{fmtDuration(d.created_at, d.finished_at)}</td>
               <td className="mono text-xs text-[var(--color-muted)]">{d.ref?.slice(0, 12)}</td>
               <td className="mono text-xs text-[var(--color-muted)]">{d.commit?.slice(0, 12) || "—"}</td>
-              <td className="text-right pr-4">
+              <td className="text-right pr-4 whitespace-nowrap">
+                <button onClick={() => onLog(d)} aria-pressed={openId === d.id}
+                        className={`hover:underline text-xs linkbtn mr-3 ${openId === d.id ? "text-[var(--color-fg)]" : "text-acid"}`}>
+                  log
+                </button>
                 {d.commit && (
-                  <button onClick={() => onRollback(d.id)} className="text-acid hover:underline text-xs linkbtn">
+                  <button onClick={() => onRollback(d)} className="text-acid hover:underline text-xs linkbtn">
                     redeploy this commit
                   </button>
                 )}
@@ -337,7 +353,7 @@ function RunBadge({ status }) {
   const map = {
     success: ["ok", "var(--color-acid)"],
     failed: ["failed", "var(--color-danger)"],
-    running: ["running", "#febc2e"],
+    running: ["running", "var(--color-warn)"],
   };
   const [label, color] = map[status] || [status, "var(--color-muted)"];
   return <span className="mono text-[10px] rounded px-1.5 py-0.5 border" style={{ color, borderColor: color }}>{label}</span>;
@@ -455,9 +471,9 @@ function CronRow({ id, job }) {
   return (
     <div className="card px-4 py-3">
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center flex-wrap gap-x-3 gap-y-1 min-w-0">
           <span className="mono text-sm">{job.name}</span>
-          <span className="mono text-xs text-acid" title="The schedule is in UTC, as in the manifest">{job.schedule} UTC</span>
+          <span className="mono text-xs text-acid whitespace-nowrap" title="The schedule is in UTC, as in the manifest">{job.schedule} UTC</span>
           {job.last_status && <RunBadge status={job.last_status} />}
           {job.last_run_at && <Time value={job.last_run_at} ago className="mono text-[11px] text-[var(--color-muted)]" />}
         </div>
@@ -559,7 +575,8 @@ function DomainsTab({ id }) {
               </div>
               <div className="flex items-center gap-3 shrink-0">
                 {!d.is_primary && <button onClick={() => primMut.mutate(d.id)} className="text-xs text-[var(--color-muted)] hover:text-[var(--color-fg)] linkbtn">set primary</button>}
-                <button onClick={() => delMut.mutate(d.id)} className="text-xs text-[var(--color-danger)] hover:underline linkbtn">remove</button>
+                <button onClick={() => { if (confirm(`Remove ${d.host}? If the app is live it redeploys now and stops answering on this name.`)) delMut.mutate(d.id); }}
+                        className="text-xs text-[var(--color-danger)] hover:underline linkbtn">remove</button>
               </div>
             </div>
             {d.records?.length > 0 && (
@@ -592,7 +609,7 @@ function DomainsTab({ id }) {
 }
 
 function CertBadge({ verified }) {
-  const [label, color] = verified ? ["ACTIVE", "var(--color-acid)"] : ["PENDING", "#d9a441"];
+  const [label, color] = verified ? ["ACTIVE", "var(--color-acid)"] : ["PENDING", "var(--color-warn)"];
   return (
     <span className="mono text-[10px] rounded px-1.5 py-0.5 border"
       style={{ color, borderColor: color }} title="Edge TLS certificate status">{label}</span>
@@ -664,18 +681,28 @@ export function EnvEditor({ id }) {
         <div key={i} className="flex gap-2">
           <input aria-label="Variable name" className="input mono" value={r.key} placeholder="KEY" onChange={(e) => upd(i, "key", e.target.value)} />
           <input aria-label="Variable value" className="input mono" value={r.value} placeholder="value" onChange={(e) => upd(i, "value", e.target.value)} />
+          <button onClick={() => setRows(list.filter((_, j) => j !== i))} aria-label={`Remove ${r.key || "this variable"}`}
+                  className="text-xs text-[var(--color-danger)] hover:underline linkbtn shrink-0">remove</button>
         </div>
       ))}
       <div className="flex gap-3 items-center">
         <button onClick={() => setRows([...list, { key: "", value: "" }])} className="text-acid text-sm linkbtn">+ add variable</button>
         <button onClick={() => mut.mutate()} disabled={mut.isPending} className="btn btn-primary text-sm">{mut.isPending ? "Saving…" : "Save env"}</button>
+        <SaveState mut={mut} dirty={rows !== null} />
       </div>
       <MutError mut={mut} fallback="Env was not saved" className="text-sm" />
     </div>
   );
 }
 
-function SecretsEditor({ id }) {
+// Beside a Save button: what state the form is in. A failed save is MutError's job.
+function SaveState({ mut, dirty }) {
+  if (mut.isPending) return null;
+  if (dirty) return <span className="mono text-xs text-[var(--color-muted)]">unsaved changes</span>;
+  return mut.isSuccess ? <span role="status" className="mono text-xs text-acid">saved</span> : null;
+}
+
+export function SecretsEditor({ id }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["secrets", id], queryFn: () => listSecretKeys(id) });
   const keys = q.data || [];
@@ -689,7 +716,8 @@ function SecretsEditor({ id }) {
         {keys.map((key) => (
           <div key={key} className="flex items-center justify-between px-4 py-3">
             <span className="mono text-sm">{key}</span>
-            <button onClick={() => delMut.mutate(key)} className="text-xs text-[var(--color-danger)] hover:underline linkbtn">delete</button>
+            <button onClick={() => { if (confirm(`Delete secret ${key}? Its value cannot be recovered. The running app keeps it until the next deploy.`)) delMut.mutate(key); }}
+                    className="text-xs text-[var(--color-danger)] hover:underline linkbtn">delete</button>
           </div>
         ))}
         {q.isSuccess && keys.length === 0 && <div className="px-4 py-3 mono text-sm text-[var(--color-muted)]">No secrets.</div>}
@@ -723,7 +751,7 @@ function NotifyCard({ id }) {
       <p className="text-xs text-[var(--color-muted)]">
         Get emailed on deploy success/failure and down/recovered.
         {data && !data.email_configured && (
-          <span className="text-[#febc2e]"> Sending isn't configured on this instance yet (no Resend key).</span>
+          <span className="text-[var(--color-warn)]"> Sending isn't configured on this instance yet (no Resend key).</span>
         )}
       </p>
       {q.isError && <LoadError query={q} what="the alert address" />}
@@ -735,6 +763,7 @@ function NotifyCard({ id }) {
           {save.isPending ? "Saving…" : "Save"}
         </button>
       </form>
+      <SaveState mut={save} dirty={email !== null} />
       <MutError mut={save} fallback="Alert address was not saved" />
       {data?.owner_login && <p className="mono text-[11px] text-[var(--color-muted)]">owner: @{data.owner_login}</p>}
     </div>
@@ -762,8 +791,8 @@ function MembersCard({ id }) {
         {(data?.members || []).map((m) => (
           <li key={m} className="flex items-center justify-between mono text-xs">
             <span>@{m}</span>
-            <button onClick={() => remove.mutate(m)} title="Remove"
-              className="text-[var(--color-muted)] hover:text-[var(--color-danger)]">×</button>
+            <button onClick={() => { if (confirm(`Remove @${m} from this app?`)) remove.mutate(m); }}
+              className="text-xs text-[var(--color-danger)] hover:underline linkbtn">remove</button>
           </li>
         ))}
         {data && data.members.length === 0 && (
@@ -798,7 +827,7 @@ function SettingsTab({ id, app }) {
           <input className="input mono" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} />
         </label>
         {repoChanged && (
-          <p className="text-xs -mt-1" style={{ color: "#febc2e" }}>
+          <p className="text-xs -mt-1" style={{ color: "var(--color-warn)" }}>
             ⚠ The next deploy builds this app from <span className="mono">{repoUrl.trim() || "—"}</span>,
             not from <span className="mono">{app.repo_url}</span> — including an auto-deploy.
             Whatever is running now keeps running until then.
@@ -819,7 +848,7 @@ function SettingsTab({ id, app }) {
           <span className="text-[var(--color-muted)]">Auto-deploy on push / CI</span>
         </label>
         {auto && !app.webhook_seen_at && (
-          <p className="text-xs -mt-1" style={{ color: "#febc2e" }}>
+          <p className="text-xs -mt-1" style={{ color: "var(--color-warn)" }}>
             {app.webhook_rejected_at ? (
               <>
                 ⚠ GitHub <b>is</b> calling this instance for this repo, but we
@@ -848,7 +877,10 @@ function SettingsTab({ id, app }) {
           For stateful apps: keeps every container on the one node it runs on, so
           node-local data isn’t orphaned by a reschedule.
         </p>
-        <button onClick={() => save.mutate()} disabled={save.isPending} className="btn btn-primary text-sm">{save.isPending ? "Saving…" : "Save"}</button>
+        <div className="flex items-center gap-3">
+          <button onClick={() => save.mutate()} disabled={save.isPending} className="btn btn-primary text-sm">{save.isPending ? "Saving…" : "Save"}</button>
+          <SaveState mut={save} dirty={repoChanged || branch !== app.branch || auto !== app.auto_deploy || pinned !== app.pinned} />
+        </div>
         <MutError mut={save} fallback="Settings were not saved" />
       </div>
 
@@ -859,14 +891,14 @@ function SettingsTab({ id, app }) {
             ✓ webhook connected · last event <Time value={app.webhook_seen_at} />
           </p>
         ) : app.webhook_rejected_at ? (
-          <p className="mono text-xs" style={{ color: "#febc2e" }}>
+          <p className="mono text-xs" style={{ color: "var(--color-warn)" }}>
             ⚠ delivery rejected (bad signature) · last <Time value={app.webhook_rejected_at} />
             <br />
             the hook exists but its secret is wrong — re-save it with{" "}
             <span className="mono">KOYRA_WEBHOOK_SECRET</span>.
           </p>
         ) : (
-          <p className="mono text-xs" style={{ color: "#febc2e" }}>
+          <p className="mono text-xs" style={{ color: "var(--color-warn)" }}>
             ⚠ no webhook received yet — GitHub pings this URL the moment you save
             the webhook, so this turns green within seconds of adding it.
           </p>
