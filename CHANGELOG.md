@@ -27,6 +27,12 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **The dashboard no longer hides failed requests** — every save, delete and list on the app page
+  shows the API's error. The env editor opens only after its variables have loaded: a failed read
+  used to show an empty editor, and Save then deleted every variable (#92).
+- **Log panes tell the truth** — an empty log shows "(no output)", not "loading…". The live deploy
+  log reconnects after a dropped connection and says so, and the stream sends a keepalive during
+  quiet build steps (#103).
 - **Restarts no longer push out older backups** — koyracloud made a backup at every start and kept
   only the newest 14, so a day of deploys could erase a week of history. It now waits until the next
   one is due.
