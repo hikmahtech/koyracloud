@@ -55,7 +55,7 @@ def test_signature_split_across_lines_still_detected():
 def test_dev_dependencies_skipped_by_node_env_production():
     hints = detect_log_hints([
         "Step 13/14 : RUN npm run build", "sh: 1: tsc: not found",
-        "`docker build ... --build-arg NODE_ENV=production ...` exited 127"])
+        "NODE_ENV=production", "`docker build` exited 1"])
     assert len(hints) == 1 and "--include=dev" in hints[0] and "`tsc: not found`" in hints[0]
 
 

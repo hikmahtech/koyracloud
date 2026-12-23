@@ -7,7 +7,7 @@ import pytest
 
 from koyracloud import redisbus, scheduler
 from koyracloud.deployer import Deployer, _DeployLog
-from koyracloud.models import App, AppPin, AppRedis, BuiltImage, CronJob, CronRun, Deploy
+from koyracloud.models import App, AppPin, AppRedis, BuiltImage, CronJob, CronRun, Deploy, EnvVar
 
 from conftest import FakeDocker, make_fake_cloner
 
@@ -214,6 +214,51 @@ def test_a_stuck_reaper_does_not_hold_up_other_jobs(env, monkeypatch):
         raise RuntimeError("db locked")
     monkeypatch.setattr(scheduler, "reap_stale_runs", broken)
     cs._reap()                  # logged, never raised
+
+
+def test_failed_build_log_keeps_the_dev_deps_hint_without_env_values(env):
+    db = env["db"]
+    app_id = _make_app(db)
+    with db.session() as s:
+        s.add(EnvVar(app_id=app_id, key="NODE_ENV", value="production"))
+        s.add(EnvVar(app_id=app_id, key="API_KEY", value="hunter2"))
+        d = Deploy(app_id=app_id, ref="main", status="pending")
+        s.add(d)
+        s.commit()
+        did = d.id
+
+    def failing_build(tag, context_dir, build_args=None, dockerfile=None):
+        assert build_args["API_KEY"] == "hunter2"
+        yield "sh: 1: tsc: not found"
+        raise RuntimeError("`docker build` exited 1")
+    env["docker"].image_build = failing_build
+    env["deployer"].run_deploy(db, did)
+    with db.session() as s:
+        d = s.get(Deploy, did)
+        assert d.status == "failed" and "--include=dev" in d.log and "hunter2" not in d.log
+
+
+def test_failed_push_gets_no_hint_from_the_build_that_worked(env):
+    db = env["db"]
+    app_id = _make_app(db)
+    with db.session() as s:
+        s.add(EnvVar(app_id=app_id, key="NODE_ENV", value="production"))
+        d = Deploy(app_id=app_id, ref="main", status="pending")
+        s.add(d)
+        s.commit()
+        did = d.id
+
+    def build(*_, **__):
+        yield "sh: 1: git: not found"      # tolerated by the build step
+
+    def failing_push(tag):
+        yield "pushing"
+        raise RuntimeError("`docker push` exited 1")
+    env["docker"].image_build, env["docker"].image_push = build, failing_push
+    env["deployer"].run_deploy(db, did)
+    with db.session() as s:
+        d = s.get(Deploy, did)
+        assert d.status == "failed" and "docker push" in d.log and "Hint:" not in d.log
 
 
 def test_launch_runs_job_and_records_success(env):

@@ -8,6 +8,7 @@ import pytest
 from koyracloud import auth
 from koyracloud.config import Settings, _secret
 from koyracloud.crypto import CryptoBox, generate_key
+from koyracloud.docker_ctl import CLIDockerControl
 from koyracloud.manifest import parse_manifest
 from koyracloud.stack_render import app_host, auto_subdomain, render_stack
 
@@ -1390,3 +1391,11 @@ def test_service_status_returns_every_task(monkeypatch):
     st = docker_ctl.CLIDockerControl().service_status("koyra-app_app")
     assert st["desired"] == 8 and st["running"] == 8
     assert len(st["tasks"]) == 8
+
+
+def test_failed_docker_command_does_not_quote_its_arguments():
+    ctl = CLIDockerControl(docker_bin="false")   # every command exits 1
+    with pytest.raises(RuntimeError) as e:
+        list(ctl.image_build("img:1", ".", build_args={"API_KEY": "hunter2"}))
+    assert "docker build" in str(e.value) and "exited 1" in str(e.value)
+    assert "hunter2" not in str(e.value) and "API_KEY" not in str(e.value)
