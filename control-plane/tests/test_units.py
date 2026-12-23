@@ -1,11 +1,12 @@
 """Unit tests for the pure modules: manifest, crypto, auth, stack_render."""
 import json
+import sqlite3
 import types
 from pathlib import Path
 
 import pytest
 
-from koyracloud import auth
+from koyracloud import auth, backup
 from koyracloud.config import Settings, _secret
 from koyracloud.crypto import CryptoBox, generate_key
 from koyracloud.docker_ctl import CLIDockerControl
@@ -662,9 +663,6 @@ def test_render_stack_resource_limits_default_and_override():
 
 
 def test_db_backup_once_and_prune(tmp_path):
-    import sqlite3
-
-    from koyracloud import backup
     src = tmp_path / "koyracloud.db"
     sqlite3.connect(str(src)).execute("create table t(x)")
     bdir = tmp_path / "backups"
@@ -676,7 +674,6 @@ def test_db_backup_once_and_prune(tmp_path):
 
 
 def test_sqlite_file_parsing():
-    from koyracloud import backup
     assert str(backup.sqlite_file("sqlite:////data/koyracloud.db")) == "/data/koyracloud.db"
     assert backup.sqlite_file("postgresql://x/y") is None
 
@@ -705,16 +702,12 @@ def test_services_overview_cached(monkeypatch):
 
 
 def test_backup_dir_for():
-    from koyracloud import backup
     db = Path("/data/koyracloud.db")
     assert backup.backup_dir_for(db) == Path("/data/backups")
     assert backup.backup_dir_for(db, "/mnt/offsite") == Path("/mnt/offsite")
 
 
 def test_restore_round_trip(tmp_path):
-    import sqlite3
-
-    from koyracloud import backup
     db = tmp_path / "koyracloud.db"
     sqlite3.connect(str(db)).execute("create table t(x)")
     bdir = tmp_path / "backups"
@@ -729,6 +722,57 @@ def test_restore_round_trip(tmp_path):
     rows = sqlite3.connect(str(db)).execute(
         "select name from sqlite_master where name='t'").fetchall()
     assert rows == [("t",)]
+
+
+def _db(path, rows=0):
+    con = sqlite3.connect(str(path))
+    con.execute("create table t(x)")
+    con.executemany("insert into t values(?)", [("x" * 500,)] * rows)
+    con.commit()
+    con.close()
+    return path
+
+
+@pytest.mark.parametrize("damage", ["empty", "truncated", "garbage"])
+def test_restore_refuses_a_bad_snapshot_and_keeps_the_live_db(tmp_path, monkeypatch, capsys, damage):
+    db = _db(tmp_path / "koyracloud.db", rows=200)
+    snap = backup.backup_once(db, tmp_path / "backups", keep=3)
+    good, whole = db.read_bytes(), snap.read_bytes()
+    snap.write_bytes({"empty": b"", "truncated": whole[:len(whole) // 2],
+                      "garbage": b"not a database " * 1000}[damage])
+    with pytest.raises(ValueError):
+        backup.restore(db, snap)
+    monkeypatch.setenv("DB_URL", f"sqlite:///{db}")
+    assert backup._main(["restore"]) == 1 and "unchanged" in capsys.readouterr().err
+    assert db.read_bytes() == good
+    assert not list(tmp_path.glob("*.restoring"))
+
+
+def test_backup_leaves_no_partial_or_sidecar_files(tmp_path):
+    db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
+    con = sqlite3.connect(str(db))
+    con.execute("PRAGMA journal_mode=WAL")      # as the live DB runs
+    con.close()
+    bdir.mkdir()
+    (bdir / "koyracloud-20250101-000000.db.part").write_bytes(b"killed half-way")
+    snap = backup.backup_once(db, bdir, keep=3)
+    assert [p.name for p in bdir.iterdir()] == [snap.name]
+
+
+def test_failed_backup_is_logged_and_keeps_old_snapshots(tmp_path, monkeypatch, capsys):
+    db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
+    loop = backup.BackupLoop(db, bdir, interval_s=43200, keep=1)
+    assert loop.tick() and loop.snapshots == 1
+    assert "only snapshot" in capsys.readouterr().out
+    loop._since -= 1000
+
+    def bad(_):
+        raise ValueError("damaged")
+    monkeypatch.setattr(backup, "check_snapshot", bad)
+    assert not loop.tick()
+    assert "FAILED: ValueError: damaged" in capsys.readouterr().out
+    assert loop.age_seconds() >= 1000            # the age keeps growing
+    assert len(list(bdir.glob("koyracloud-*.db"))) == 1
 
 
 def test_rate_limiter():

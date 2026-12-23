@@ -23,7 +23,9 @@ A `BackupLoop` takes a consistent online snapshot every `KOYRA_BACKUP_INTERVAL_H
 
 **Do this:** point `KOYRA_BACKUP_DIR` at a *different* mount (another disk, or an
 NFS export backed elsewhere) so one volume failure can't take the DB and every
-backup with it. Same-volume backups only protect against corruption/`rm`, not
+backup with it. Each backup is checked before it counts, and failures show in the
+control-plane log (`[koyra:backup] FAILED`) and in `koyracloud_backup_age_seconds`
+(see [MONITORING.md](MONITORING.md)). Same-volume backups only protect against corruption/`rm`, not
 volume loss.
 
 ## Restore
@@ -47,7 +49,9 @@ docker run --rm -v /var/lib/koyracloud:/data -v /mnt/koyracloud/cp/backups:/back
 docker --context <ctx> service scale koyracloud_control-plane=1
 ```
 
-`restore` copies the snapshot over `koyracloud.db` and deletes any stale
+`restore` first checks the snapshot. If it is damaged, or the copy fails, it says so
+and leaves `koyracloud.db` as it was; pick an older one with `restore <path>`.
+Otherwise it swaps the snapshot in for `koyracloud.db` and deletes any stale
 `-wal`/`-shm` sidecars so SQLite doesn't replay a half-written log over the
 restored data. Then the health-gated `start-first` rollout brings the API back
 once `/api/health` answers.

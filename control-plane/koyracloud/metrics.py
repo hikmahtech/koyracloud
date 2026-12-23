@@ -14,6 +14,7 @@ from typing import Callable
 
 from sqlalchemy import distinct, func
 
+from koyracloud.backup import BackupLoop
 from koyracloud.db import Database
 from koyracloud.models import App, Deploy, Hit, UptimeState
 from koyracloud.monitor import _primary_host
@@ -38,6 +39,7 @@ def _metric(name: str, value, labels: dict[str, str] | None = None) -> str:
 
 def render(db: Database, *, redis_ping: RedisPing | None = None,
            redis_users_missing: RedisUsersMissing | None = None,
+           backups: BackupLoop | None = None,
            now: dt.datetime | None = None) -> str:
     """Render the full /metrics body (text exposition format 0.0.4)."""
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -105,5 +107,13 @@ def render(db: Database, *, redis_ping: RedisPing | None = None,
         out += ["# HELP koyracloud_redis_acl_users_missing Apps whose Redis user is missing, so they cannot log in.",
                 "# TYPE koyracloud_redis_acl_users_missing gauge",
                 _metric("koyracloud_redis_acl_users_missing", missing)]
+
+    if backups is not None:
+        out += ["# HELP koyracloud_backup_age_seconds Seconds since the last good DB backup (since start if none).",
+                "# TYPE koyracloud_backup_age_seconds gauge",
+                _metric("koyracloud_backup_age_seconds", backups.age_seconds()),
+                "# HELP koyracloud_backup_snapshots Snapshots in the backup directory after the last good backup.",
+                "# TYPE koyracloud_backup_snapshots gauge",
+                _metric("koyracloud_backup_snapshots", backups.snapshots)]
 
     return "\n".join(out) + "\n"

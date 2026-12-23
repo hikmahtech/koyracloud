@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import sys
 import threading
+import time
 from pathlib import Path
 
 
@@ -33,19 +34,48 @@ def latest_backup(backup_dir: Path) -> Path | None:
     return backups[-1] if backups else None
 
 
+def check_snapshot(path: Path) -> None:
+    """Raise ValueError unless ``path`` is a complete, non-empty SQLite database.
+    ``immutable`` keeps SQLite from leaving -wal/-shm files beside a snapshot."""
+    try:
+        # SQLite reads a 0-byte file as a valid empty database, hence the size
+        # and the table count.
+        if path.stat().st_size == 0:
+            raise ValueError(f"{path} is empty (0 bytes)")
+        con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+        try:
+            result = con.execute("PRAGMA integrity_check").fetchone()[0]
+            tables = con.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        raise ValueError(f"{path} is not a usable database: {e}") from e
+    if result != "ok":
+        raise ValueError(f"{path} is damaged: {result}")
+    if not tables:
+        raise ValueError(f"{path} holds no tables")
+
+
 def backup_once(db_file: Path, backup_dir: Path, keep: int,
                 stamp: str | None = None) -> Path:
     backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = stamp or dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     dest = backup_dir / f"koyracloud-{stamp}.db"
+    # Written under another name and renamed once checked, so a backup killed
+    # half-way never looks like the newest snapshot.
+    for leftover in backup_dir.glob("koyracloud-*.db.part*"):
+        leftover.unlink(missing_ok=True)
+    part = dest.with_name(dest.name + ".part")
     src = sqlite3.connect(str(db_file))
-    dst = sqlite3.connect(str(dest))
+    dst = sqlite3.connect(str(part))
     try:
         with dst:
             src.backup(dst)   # online, consistent snapshot
     finally:
         src.close()
         dst.close()
+    check_snapshot(part)
+    part.replace(dest)
     backups = sorted(backup_dir.glob("koyracloud-*.db"))
     for old in backups[:-keep] if keep > 0 else []:
         old.unlink(missing_ok=True)
@@ -55,31 +85,66 @@ def backup_once(db_file: Path, backup_dir: Path, keep: int,
 def restore(db_file: Path, src: Path) -> None:
     """Overwrite the live DB with a snapshot. Run while the control-plane is
     stopped — copies the snapshot over the DB and drops any stale WAL/SHM
-    sidecars so SQLite doesn't replay a half-written log over restored data."""
+    sidecars so SQLite doesn't replay a half-written log over restored data.
+
+    The live DB is replaced only by a checked, complete copy: a damaged snapshot
+    or a full disk raises and leaves it as it was."""
     if not src.exists():
         raise FileNotFoundError(src)
+    check_snapshot(src)
     db_file.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, db_file)
+    copy = db_file.with_name(db_file.name + ".restoring")
+    try:
+        shutil.copyfile(src, copy)
+        check_snapshot(copy)
+        if db_file.exists():
+            shutil.copymode(db_file, copy)
+        copy.replace(db_file)
+    finally:
+        copy.unlink(missing_ok=True)
     for sidecar in (db_file.with_name(db_file.name + "-wal"),
                     db_file.with_name(db_file.name + "-shm")):
         sidecar.unlink(missing_ok=True)
 
 
 class BackupLoop:
+    RETRY_SECONDS = 600   # after a failure, rather than a whole interval later
+
     def __init__(self, db_file: Path, backup_dir: Path, interval_s: int, keep: int):
         self.db_file = db_file
         self.backup_dir = backup_dir
         self.interval_s = interval_s
         self.keep = keep
         self._stop = threading.Event()
+        # Kept in memory, not read from the directory on each scrape: a dead NFS
+        # mount would hang /metrics. A backup runs at every start, so the start
+        # time stands in until the first success.
+        self._since = time.time()
+        self.snapshots = 0
+
+    def age_seconds(self) -> int:
+        """Seconds since the last good backup, or since start if there is none."""
+        return max(0, int(time.time() - self._since))
+
+    def tick(self) -> bool:
+        try:
+            dest = backup_once(self.db_file, self.backup_dir, self.keep)
+            self._since = time.time()
+            self.snapshots = len(list(self.backup_dir.glob("koyracloud-*.db")))
+        except Exception as e:  # noqa: BLE001 — never let backup kill the loop
+            print(f"[koyra:backup] FAILED: {type(e).__name__}: {e}", flush=True)
+            return False
+        print(f"[koyra:backup] wrote {dest} ({self.snapshots} kept)", flush=True)
+        if self.snapshots == 1:
+            print(f"[koyra:backup] it is the only snapshot in {self.backup_dir}; if "
+                  "there were older ones, check that the disk is mounted", flush=True)
+        return True
 
     def run(self):
         while not self._stop.is_set():
-            try:
-                backup_once(self.db_file, self.backup_dir, self.keep)
-            except Exception:  # noqa: BLE001 — never let backup kill the loop
-                pass
-            self._stop.wait(self.interval_s)
+            ok = self.tick()
+            self._stop.wait(self.interval_s if ok
+                            else min(self.interval_s, self.RETRY_SECONDS))
 
     def start(self):
         threading.Thread(target=self.run, daemon=True).start()
@@ -107,7 +172,11 @@ def _main(argv: list[str]) -> int:
         if src is None:
             print(f"no snapshots in {bdir}", file=sys.stderr)
             return 1
-        restore(db_file, src)
+        try:
+            restore(db_file, src)
+        except (OSError, ValueError) as e:
+            print(f"not restored, {db_file} is unchanged: {e}", file=sys.stderr)
+            return 1
         print(f"restored {src} -> {db_file}")
         return 0
 

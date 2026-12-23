@@ -328,7 +328,8 @@ def create_app(
         ping = _redis_ping if settings.redis_admin_password else None
         return Response(kmetrics.render(
                             db, redis_ping=ping,
-                            redis_users_missing=_redis_users_missing if ping else None),
+                            redis_users_missing=_redis_users_missing if ping else None,
+                            backups=getattr(app.state, "backups", None)),
                         media_type="text/plain; version=0.0.4")
 
     @app.get("/api/config")
@@ -1335,9 +1336,10 @@ def create_app(
         from koyracloud import backup
         dbf = backup.sqlite_file(settings.db_url)
         if dbf:
-            backup.BackupLoop(dbf, backup.backup_dir_for(dbf, settings.backup_dir),
-                              settings.backup_interval_hours * 3600,
-                              settings.backup_keep).start()
+            app.state.backups = backup.BackupLoop(
+                dbf, backup.backup_dir_for(dbf, settings.backup_dir),
+                settings.backup_interval_hours * 3600, settings.backup_keep)
+            app.state.backups.start()
 
     if run_async:
         # Build threads die with their process. Snapshot the non-terminal deploys
