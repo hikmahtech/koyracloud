@@ -825,6 +825,12 @@ def test_unwritable_record_does_not_fail_a_good_backup(tmp_path, capsys):
     assert "could not write" in capsys.readouterr().out
 
 
+def test_prune_never_deletes_the_snapshot_just_written(tmp_path):
+    db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
+    backup.backup_once(db, bdir, keep=1, stamp="20990101-000000")   # clock was ahead
+    assert backup.backup_once(db, bdir, keep=1, stamp="20260101-000000").exists()
+
+
 def test_undeletable_old_snapshot_does_not_fail_the_backup(tmp_path, capsys):
     db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
     (bdir / "koyracloud-20250101-000000.db").mkdir(parents=True)   # cannot be unlinked

@@ -79,6 +79,8 @@ def backup_once(db_file: Path, backup_dir: Path, keep: int,
     part.replace(dest)
     backups = sorted(backup_dir.glob("koyracloud-*.db"))
     for old in backups[:-keep] if keep > 0 else []:
+        if old == dest:   # the clock went back, so older snapshots sort after it
+            continue
         try:
             old.unlink(missing_ok=True)
         except OSError as e:   # the new snapshot is good; this must not fail it
@@ -183,8 +185,9 @@ class BackupLoop:
                 # for that very file: older ones may lie under the mount point.
                 self.snapshots = 0
                 raise RuntimeError(
-                    f"the last snapshot, {last}, is gone; is its disk mounted? If you "
-                    f"deleted it on purpose, delete {self.record} too")
+                    f"the last snapshot, {last}, is gone; is its disk mounted? If it is, "
+                    "that snapshot was deleted, or written while the disk was not "
+                    f"mounted: delete {self.record} to start again")
             if not last and latest_backup(self.backup_dir) is None:
                 print(f"[koyra:backup] {self.backup_dir} has no snapshots yet; if it "
                       "should, check that its disk is mounted", flush=True)

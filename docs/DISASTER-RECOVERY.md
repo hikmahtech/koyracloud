@@ -26,7 +26,7 @@ NFS export backed elsewhere) so one volume failure can't take the DB and every
 backup with it. Each backup is checked before it counts, and failures show in the
 control-plane log (`[koyra:backup] FAILED`) and in `koyracloud_backup_age_seconds`
 (see [MONITORING.md](MONITORING.md)). If the newest snapshot disappears, backups fail
-until its disk is mounted again. If you deleted it on purpose, also delete
+until its disk is mounted again. If the disk is mounted and it is still gone, delete
 `koyracloud.db.backup-dir` next to the DB. Same-volume backups only protect against corruption/`rm`, not
 volume loss.
 
