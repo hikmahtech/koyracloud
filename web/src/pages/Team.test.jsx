@@ -10,6 +10,11 @@ vi.mock("../api", () => ({
     { id: 2, name: "reader", scope: "read", created_by: "me", expires_at: "2020-01-01T00:00:00Z", app_ids: [7] },
   ])),
   listApps: vi.fn(() => Promise.resolve([{ id: 7, name: "app-a" }, { id: 8, name: "app-b" }])),
+  listTokenEvents: vi.fn(() => Promise.resolve({
+    refused: 1, last_refused_at: "2026-01-01T00:00:00Z",
+    events: [{ id: 1, at: "2026-01-01T00:00:00Z", token: "reader", method: "GET",
+               route: "/api/apps/{app_id}/env", status: 403, client_ip: "192.0.2.1", reason: "not in scope" }],
+  })),
   createApiToken: vi.fn(() => Promise.resolve({ name: "bot", token: "koyra_x" })),
 }));
 import { createApiToken } from "../api";
@@ -66,5 +71,12 @@ describe("API token form", () => {
     expect(host.textContent).toContain("ADMIN");
     expect(host.textContent).toContain("1 app only");
     expect(host.textContent).toContain("expired");
+  });
+
+  it("shows refused calls", async () => {
+    await mount();
+    expect(host.textContent).toContain("1 refused call, last");
+    expect(host.textContent).toContain("GET /api/apps/{app_id}/env");
+    expect(host.textContent).toContain("403 not in scope");
   });
 });

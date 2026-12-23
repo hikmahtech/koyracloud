@@ -51,6 +51,14 @@ TOKEN_SCOPES: dict[str, frozenset[tuple[str, str]]] = {
         ("GET", "/api/deploys/{deploy_id}/log"),
     }),
 }
+# Each call to these runs docker or returns a lot of text, so they have their own,
+# lower limit for scoped tokens.
+LOG_ROUTES = frozenset({
+    "/api/apps/{app_id}/runtime-logs",
+    "/api/apps/{app_id}/workers/{worker}/logs",
+    "/api/apps/{app_id}/cron/{job_id}/runs/{run_id}/log",
+    "/api/deploys/{deploy_id}/log",
+})
 
 
 def is_allowed(login: str, allowed_logins: list[str]) -> bool:

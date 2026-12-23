@@ -44,6 +44,7 @@ READ_DENIED = {
     ("GET", "/api/apps/{app_id}/analytics"), ("GET", "/api/apps/{app_id}/domains"),
     ("GET", "/api/deploys/{deploy_id}/logs"), ("GET", "/api/allowed-users"),
     ("GET", "/api/waitlist"), ("GET", "/api/tokens"), ("GET", "/api/github/repos"),
+    ("GET", "/api/tokens/events"),
     # Writes.
     ("POST", "/api/apps"), ("PATCH", "/api/apps/{app_id}"), ("DELETE", "/api/apps/{app_id}"),
     ("PUT", "/api/apps/{app_id}/env"), ("PUT", "/api/apps/{app_id}/secrets"),
@@ -67,6 +68,8 @@ def no_spa(monkeypatch, tmp_path):
     # The SPA answers any GET path when web/dist is built. Without it the results
     # do not depend on a local build.
     monkeypatch.setattr(app_mod, "WEB_DIST", tmp_path / "no-dist")
+    # Rate limits have their own tests (test_token_audit.py).
+    monkeypatch.setattr(app_mod, "SCOPED_CALLS_PER_MINUTE", 10_000)
 
 
 def _token(scoped, name="reader", **body):
@@ -113,6 +116,8 @@ def _dump(db):
     out = {}
     with db.engine.connect() as c:
         for name in Base.metadata.tables:
+            if name == "api_token_events":
+                continue
             rows = [dict(r._mapping) for r in c.execute(text(f"SELECT * FROM {name}"))]
             for r in rows:
                 r.pop("last_used_at", None)

@@ -38,6 +38,7 @@ export const listAllowedUsers = () => get("/allowed-users");
 export const addAllowedUser = (login) => post("/allowed-users", { login });
 export const removeAllowedUser = (login) => del(`/allowed-users/${login}`);
 export const listApiTokens = () => get("/tokens");
+export const listTokenEvents = () => get("/tokens/events");
 export const createApiToken = (body) => post("/tokens", body);
 export const revokeApiToken = (id) => del(`/tokens/${id}`);
 export const listApps = () => get("/apps");

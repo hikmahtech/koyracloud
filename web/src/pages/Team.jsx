@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   listAllowedUsers, addAllowedUser, removeAllowedUser,
-  listApiTokens, createApiToken, revokeApiToken, listApps,
+  listApiTokens, createApiToken, revokeApiToken, listApps, listTokenEvents,
 } from "../api";
 import Time from "../components/Time.jsx";
 import { MutError, LoadError } from "../components/Errors.jsx";
@@ -201,6 +201,39 @@ export function ApiTokens() {
         )}
       </form>
       <MutError mut={addMut} fallback="Token was not created" className="text-sm mt-2" />
+      <TokenEvents />
     </section>
+  );
+}
+
+// Refused calls and writes. A refused call from a read token is a bug or an attack.
+function TokenEvents() {
+  const q = useQuery({ queryKey: ["token-events"], queryFn: listTokenEvents });
+  if (q.isError) return <div className="mt-6"><LoadError query={q} what="token activity" /></div>;
+  if (!q.data) return null;
+  const { refused, last_refused_at, events } = q.data;
+  return (
+    <div className="mt-6">
+      <h3 className="font-display text-base mb-1">Token activity</h3>
+      <p className={`text-sm mb-3 ${refused ? "text-[var(--color-danger)]" : "text-[var(--color-muted)]"}`}>
+        {refused ? <>{refused} refused call{refused === 1 ? "" : "s"}, last <Time value={last_refused_at} ago /></> : "No refused calls."}
+      </p>
+      {events.length > 0 && (
+        <details className="card px-4 py-3">
+          <summary className="text-sm cursor-pointer">Refused calls and writes (newest {events.length})</summary>
+          <div className="divide-y divide-[var(--color-line)] mt-2">
+            {events.map((e) => (
+              <div key={e.id} className="py-2 mono text-xs flex flex-wrap gap-x-3 gap-y-1">
+                <Time value={e.at} seconds className="text-[var(--color-muted)]" />
+                <span>{e.token}</span>
+                <span className="break-all">{e.method} {e.route}</span>
+                <span className={e.reason ? "text-[var(--color-danger)]" : "text-[var(--color-muted)]"}>{e.status}{e.reason && ` ${e.reason}`}</span>
+                <span className="text-[var(--color-muted)]">{e.client_ip}</span>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
   );
 }

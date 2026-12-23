@@ -224,6 +224,25 @@ the stored URL, because the Settings form sends it back on save. A log response
 holds at most the newest 200 lines and 12,000 characters, and says when it was
 cut.
 
+**Limits**, per token: `read` gets 120 calls a minute, and of those 20 log reads
+a minute and 200 a day (UTC). `admin` gets 600 calls a minute. Bad, expired or
+revoked tokens get 10 tries a minute per client IP. Over the limit is a 429 with
+`Retry-After`. The counts are in memory, so a control-plane restart resets them.
+
+**Audit.** Each token call writes one line to the control plane's log: token
+name, method, route, status, ids, time taken and client IP, never the token or
+the query string. Refused calls and writes are also stored (`api_token_events`,
+newest 5,000 per token) and shown on the Team page. A refused call from a `read`
+token means a bug or an attack.
+
+**Known values are hidden in logs, for everyone.** In deploy, runtime, worker and
+cron logs and in task errors, the control plane replaces the app's env values,
+secrets, Redis password and repo login, and its own credentials, with
+`[redacted:NAME]`. It also catches them URL-encoded, in base64 or inside JSON.
+It is not a guarantee. It misses values shorter than 8 characters, values
+changed since the log was written, values cut in half where a stored log was cut,
+and anything the platform never stored.
+
 **Logs can hold private text**: whatever the app prints, and whatever visitors
 send it. Treat a `read` token as able to see it. Leave an app off the token's
 list if that is not acceptable.

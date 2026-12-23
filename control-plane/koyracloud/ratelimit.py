@@ -1,5 +1,5 @@
 """Minimal in-memory fixed-window rate limiter for the unauthenticated public
-endpoints. Per-process (one control-plane replica), good enough to blunt abuse."""
+endpoints and for API tokens. Per-process (one control-plane replica), good enough to blunt abuse."""
 from __future__ import annotations
 
 import threading
@@ -11,6 +11,12 @@ class RateLimiter:
         self.window = window
         self._counts: dict = {}
         self._lock = threading.Lock()
+
+    def retry_after(self, now: float | None = None) -> int:
+        """Seconds until the current window ends (at least 1)."""
+        import time
+        now = time.time() if now is None else now
+        return max(1, int(self.window - now % self.window))
 
     def allow(self, key: str, now: float | None = None) -> bool:
         import time

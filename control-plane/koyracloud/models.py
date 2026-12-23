@@ -336,3 +336,19 @@ class ApiToken(Base):
     # "" = every app, else a JSON list of the app ids the token may see. "[]" is
     # no app at all: deleting a token's last app must not open up the others.
     app_ids: Mapped[str] = mapped_column(Text, default="", server_default="")
+
+
+class ApiTokenEvent(Base):
+    """A refused call or a write made with an API token, for the Team page. Plain
+    reads go to the log stream only: a row for each would fight the deploy log
+    for SQLite's write lock (#127)."""
+    __tablename__ = "api_token_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    token_name: Mapped[str] = mapped_column(String(64), index=True)
+    method: Mapped[str] = mapped_column(String(8))
+    route: Mapped[str] = mapped_column(String(255))   # the template, not the URL
+    status: Mapped[int] = mapped_column()
+    client_ip: Mapped[str] = mapped_column(String(64), default="")
+    reason: Mapped[str] = mapped_column(String(64), default="")   # why it was refused
