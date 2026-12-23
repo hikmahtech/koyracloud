@@ -37,7 +37,7 @@ Before you touch DNS, deploy and verify on the automatic `my-site-<token>.<apps 
 
 ## The apex problem
 
-Here's the part that's genuinely annoying, and it's not koyracloud's fault — it's how DNS works. Custom subdomains are easy: koyracloud registers them as Cloudflare for SaaS custom hostnames, you add two CNAMEs at your registrar, and the edge mints and renews the certificate. Vercel-style, hands-off.
+Here's the part that's genuinely annoying, and it's not koyracloud's fault — it's how DNS works. Custom subdomains are easy ([how custom domains and HTTPS work](/blog/custom-domains-automatic-https)): koyracloud registers them as Cloudflare for SaaS custom hostnames, you add two CNAMEs at your registrar, and the edge mints and renews the certificate. Vercel-style, hands-off.
 
 But `example.com` with no `www` — the apex — **can't be a CNAME** in classic DNS. So you have four options, in rough order of preference:
 
@@ -54,6 +54,6 @@ The trap that turns a smooth migration into an incident: moving DNS to a new pro
 
 ## The shape of the whole thing
 
-Strip away the two fiddly parts and migrating off Vercel is: write a manifest (or a Dockerfile for SSR), set your env and secrets, deploy and verify on the free URL, then wire the domain with the apex strategy that fits your DNS. You trade Vercel's zero-config polish for owning the stack — no per-seat pricing, no build-minute meter, and your code and data never leave your hardware.
+Strip away the two fiddly parts and migrating off Vercel is: write a manifest (or a Dockerfile for SSR), set your env and secrets, deploy and verify on the free URL, then wire the domain with the apex strategy that fits your DNS. You trade Vercel's zero-config polish for owning the stack — no per-seat pricing, no build-minute meter, and your code and data never leave your hardware. [An open-source Vercel alternative for your own hardware](/blog/open-source-vercel-alternative) lists what you keep and what you give up.
 
-The full playbook with copy-paste Dockerfiles and every command spelled out lives in [`docs/MIGRATING-FROM-VERCEL.md`](https://github.com/hikmahtech/koyracloud) in the repo. koyracloud is open source (AGPL-3.0), built by [Hikmah Technologies](https://hikmahtechnologies.com) — and if it gets you off a cloud bill, a star helps other people find it.
+The full playbook with copy-paste Dockerfiles and every command spelled out lives in [`docs/MIGRATING-FROM-VERCEL.md`](https://github.com/hikmahtech/koyracloud/blob/main/docs/MIGRATING-FROM-VERCEL.md) in the repo. koyracloud is open source (AGPL-3.0), built by [Hikmah Technologies](https://hikmahtechnologies.com) — and if it gets you off a cloud bill, a star helps other people find it.

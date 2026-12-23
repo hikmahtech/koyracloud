@@ -18,6 +18,9 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 - **Dashboard** — removing a domain, deleting a secret, revoking a token, removing a member and
   redeploying an old commit now ask first. Each deploy in the history has a "log" link to its stored
   log. The open tab is in the URL (`?tab=env`) (#171).
+- **Site and blog are easier to find and read** — titles match what people search for, the home page
+  shows its FAQ, and every post links to related ones. Wrong examples and claims in the older posts
+  are fixed: all manifests in them now parse (#172).
 - **Smaller, safer control-plane image** — Python packages come from `uv.lock`, the versions CI
   tests. Base images are pinned by digest and the docker CLI is 29.10.2 (was 27.5.1). `curl` and
   `pip` are no longer in the image. A scan on 2026-12-23 found no known vulnerability with a fix

@@ -1,6 +1,6 @@
 Here's a concrete one: you've got a FastAPI backend with a React frontend, and you want it running on your homelab at a real URL with HTTPS — not on localhost, not on a paid host. This walks through deploying exactly that on koyracloud, from manifest to live app. It's the kind of full-stack app most side projects actually are.
 
-The assumption is that you already have koyracloud running on a Docker Swarm (if not, the self-host tutorial covers the swarm, Traefik edge, NFS and DNS first). From there, deploying an app is a manifest and a button.
+The assumption is that you already have koyracloud running on a Docker Swarm (if not, the [self-host tutorial](https://github.com/hikmahtech/koyracloud/blob/main/docs/SELF-HOST-TUTORIAL.md) covers the swarm, Traefik edge, NFS and DNS first). From there, deploying an app is a manifest and a button.
 
 ## The app
 
@@ -47,7 +47,7 @@ If the build fails — a missing dependency, a bad command — you see it in the
 
 ## Push-to-deploy
 
-Once connected, a GitHub webhook redeploys the app on every `push`. If your repo runs CI, point koyracloud at the successful `workflow_run` instead, so it deploys only after tests pass. Either way, after the first manual deploy you never touch the dashboard to ship again: `git push`, watch the logs, done. Break something? One click rolls back to the previous image — and because deploys are immutable images, the rollback is instant and exact, not a re-build-and-pray.
+Once connected, a GitHub webhook redeploys the app on every `push` ([how push-to-deploy works](/blog/push-to-deploy-git)). If your repo runs CI, point koyracloud at the successful `workflow_run` instead, so it deploys only after tests pass. Either way, after the first manual deploy you never touch the dashboard to ship again: `git push`, watch the logs, done. Break something? One click rolls back to the previous image — and because deploys are immutable images, the rollback is instant and exact, not a re-build-and-pray.
 
 ## Adding a worker later
 
@@ -64,7 +64,7 @@ cron:
     command: python -m app.jobs.nightly
 ```
 
-The worker is an always-on process off the same image; cron jobs run to completion on a schedule with per-run logs and a **Run now** button; and `redis: true` injects a `REDIS_URL` your web and worker share, isolated to your app's key prefix. No new repo, no new image, no separate infrastructure.
+The worker is an always-on process off the same image; cron jobs run to completion on a schedule with per-run logs and a **Run now** button; and `redis: true` injects a `REDIS_URL` your web and worker share, isolated to your app's key prefix. No new repo, no new image, no separate infrastructure. [Background workers and cron](/blog/background-workers-and-cron) has the details.
 
 That's the whole loop: a manifest, a deploy, and a `git push` from then on. A full-stack app on your own hardware, behind HTTPS, in about the time it takes to read this.
 
