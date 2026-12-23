@@ -206,14 +206,16 @@ class BackupLoop:
 
     def _first_wait(self) -> float:
         """Seconds until the next backup is due. A backup at every start would
-        let a few restarts push out days of history. 0 (check now) when the last
-        snapshot can't be found."""
+        let a few restarts push out days of history. 0 (back up now) when the
+        last snapshot is missing or damaged, or its time is in the future: then
+        the clock is wrong and its age unknown."""
         try:
             last = self._last_recorded()
-            if last and last.exists():
+            if last and self._since <= time.time():
+                check_snapshot(last)
                 return max(0, self.interval_s - self.age_seconds())
-        except OSError:
-            pass   # tick() reports it
+        except (OSError, ValueError) as e:
+            print(f"[koyra:backup] last snapshot not usable: {e}", flush=True)
         return 0
 
     def run(self):

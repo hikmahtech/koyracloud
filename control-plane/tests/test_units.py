@@ -849,7 +849,15 @@ def test_restart_waits_until_the_next_backup_is_due(tmp_path):
     assert 3100 < restart()._first_wait() <= 3200        # the age carries over
     os.utime(first.record, (time.time() - 50000,) * 2)
     assert restart()._first_wait() == 0                  # overdue
+    os.utime(first.record, (time.time() + 9000,) * 2)
+    assert restart()._first_wait() == 0                  # the clock is wrong
     os.utime(first.record)
+    snap = backup.latest_backup(bdir)
+    whole = snap.read_bytes()
+    snap.write_bytes(whole[:100])
+    assert restart()._first_wait() == 0                  # cut short by a power loss
+    snap.write_bytes(whole)
+    assert restart()._first_wait() > 0
     bdir.rename(tmp_path / "unmounted")
     assert restart()._first_wait() == 0                  # disk gone: say so now
 
