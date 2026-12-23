@@ -78,7 +78,10 @@ def backup_once(db_file: Path, backup_dir: Path, keep: int,
     part.replace(dest)
     backups = sorted(backup_dir.glob("koyracloud-*.db"))
     for old in backups[:-keep] if keep > 0 else []:
-        old.unlink(missing_ok=True)
+        try:
+            old.unlink(missing_ok=True)
+        except OSError as e:   # the new snapshot is good; this must not fail it
+            print(f"[koyra:backup] could not delete old snapshot {old}: {e}", flush=True)
     return dest
 
 
@@ -88,9 +91,14 @@ def restore(db_file: Path, src: Path) -> None:
     sidecars so SQLite doesn't replay a half-written log over restored data.
 
     The live DB is replaced only by a checked, complete copy: a damaged snapshot
-    or a full disk raises and leaves it as it was."""
+    or a full disk raises and leaves it as it was. RuntimeError means the swap
+    was done but a sidecar is left."""
     if not src.exists():
         raise FileNotFoundError(src)
+    db_file = db_file.resolve()   # swap the real file, not a symlink to it
+    if db_file.exists() and src.samefile(db_file):
+        # Its recent commits may be in the -wal, which is deleted below.
+        raise ValueError(f"{src} is the live database, not a snapshot")
     check_snapshot(src)
     db_file.parent.mkdir(parents=True, exist_ok=True)
     copy = db_file.with_name(db_file.name + ".restoring")
@@ -104,7 +112,11 @@ def restore(db_file: Path, src: Path) -> None:
         copy.unlink(missing_ok=True)
     for sidecar in (db_file.with_name(db_file.name + "-wal"),
                     db_file.with_name(db_file.name + "-shm")):
-        sidecar.unlink(missing_ok=True)
+        try:
+            sidecar.unlink(missing_ok=True)
+        except OSError as e:
+            raise RuntimeError(f"{db_file} was replaced, but {sidecar} could not be deleted "
+                               f"({e}). Delete it before you start the control plane") from e
 
 
 class BackupLoop:
@@ -117,14 +129,25 @@ class BackupLoop:
         self.keep = keep
         self._stop = threading.Event()
         # Kept in memory, not read from the directory on each scrape: a dead NFS
-        # mount would hang /metrics. A backup runs at every start, so the start
-        # time stands in until the first success.
+        # mount would hang /metrics. The start time stands in until run() has
+        # looked for existing snapshots.
         self._since = time.time()
         self.snapshots = 0
 
     def age_seconds(self) -> int:
         """Seconds since the last good backup, or since start if there is none."""
         return max(0, int(time.time() - self._since))
+
+    def load_existing(self) -> None:
+        """Take the age from the newest snapshot on disk, so restarts while
+        backups fail don't keep resetting it."""
+        try:
+            snaps = sorted(self.backup_dir.glob("koyracloud-*.db"))
+            if snaps:
+                self._since = snaps[-1].stat().st_mtime
+                self.snapshots = len(snaps)
+        except OSError as e:
+            print(f"[koyra:backup] cannot read {self.backup_dir}: {e}", flush=True)
 
     def tick(self) -> bool:
         try:
@@ -141,6 +164,7 @@ class BackupLoop:
         return True
 
     def run(self):
+        self.load_existing()
         while not self._stop.is_set():
             ok = self.tick()
             self._stop.wait(self.interval_s if ok
@@ -176,6 +200,9 @@ def _main(argv: list[str]) -> int:
             restore(db_file, src)
         except (OSError, ValueError) as e:
             print(f"not restored, {db_file} is unchanged: {e}", file=sys.stderr)
+            return 1
+        except RuntimeError as e:
+            print(e, file=sys.stderr)
             return 1
         print(f"restored {src} -> {db_file}")
         return 0

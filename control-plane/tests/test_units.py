@@ -1,6 +1,8 @@
 """Unit tests for the pure modules: manifest, crypto, auth, stack_render."""
 import json
+import os
 import sqlite3
+import time
 import types
 from pathlib import Path
 
@@ -746,6 +748,57 @@ def test_restore_refuses_a_bad_snapshot_and_keeps_the_live_db(tmp_path, monkeypa
     assert backup._main(["restore"]) == 1 and "unchanged" in capsys.readouterr().err
     assert db.read_bytes() == good
     assert not list(tmp_path.glob("*.restoring"))
+
+
+def test_restore_refuses_the_live_db_itself(tmp_path):
+    db = _db(tmp_path / "koyracloud.db")
+    wal = db.with_name(db.name + "-wal")
+    wal.write_bytes(b"recent commits")
+    with pytest.raises(ValueError, match="live database"):
+        backup.restore(db, tmp_path / "." / db.name)
+    assert wal.exists()
+
+
+def test_restore_says_so_when_only_the_sidecar_cleanup_failed(tmp_path, monkeypatch, capsys):
+    db = _db(tmp_path / "koyracloud.db")
+    backup.backup_once(db, tmp_path / "backups", keep=3)
+    db.with_name(db.name + "-wal").mkdir()        # cannot be unlinked
+    monkeypatch.setenv("DB_URL", f"sqlite:///{db}")
+    assert backup._main(["restore"]) == 1
+    err = capsys.readouterr().err
+    assert "was replaced" in err and "unchanged" not in err
+
+
+def test_restore_follows_a_symlinked_db(tmp_path):
+    (tmp_path / "disk").mkdir()
+    real = _db(tmp_path / "disk" / "real.db", rows=1)
+    link = tmp_path / "koyracloud.db"
+    link.symlink_to(real)
+    snap = backup.backup_once(link, tmp_path / "backups", keep=3)
+    con = sqlite3.connect(str(real))
+    con.execute("delete from t")
+    con.commit()
+    con.close()
+    backup.restore(link, snap)
+    assert link.is_symlink()
+    assert sqlite3.connect(str(real)).execute("select count(*) from t").fetchone() == (1,)
+
+
+def test_backup_age_survives_a_restart(tmp_path):
+    db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
+    snap = backup.backup_once(db, bdir, keep=3)
+    os.utime(snap, (time.time() - 90000,) * 2)
+    loop = backup.BackupLoop(db, bdir, interval_s=43200, keep=3)
+    loop.load_existing()
+    assert loop.age_seconds() >= 90000 and loop.snapshots == 1
+
+
+def test_undeletable_old_snapshot_does_not_fail_the_backup(tmp_path, capsys):
+    db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
+    (bdir / "koyracloud-20250101-000000.db").mkdir(parents=True)   # cannot be unlinked
+    loop = backup.BackupLoop(db, bdir, interval_s=43200, keep=1)
+    assert loop.tick() and loop.age_seconds() < 60
+    assert "could not delete old snapshot" in capsys.readouterr().out
 
 
 def test_backup_leaves_no_partial_or_sidecar_files(tmp_path):
