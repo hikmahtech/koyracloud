@@ -127,7 +127,7 @@ export default function Landing() {
       <section className="relative overflow-hidden">
         <div className="glow absolute inset-x-0 top-0 h-[420px] pointer-events-none" />
         <div className="max-w-6xl mx-auto px-6 pt-20 pb-16 grid lg:grid-cols-[1.05fr_1fr] gap-12 items-center">
-          <div>
+          <div className="min-w-0">
             <div className="eyebrow rise" style={{ animationDelay: "0ms" }}>Self-hosted PaaS · for your swarm</div>
             <h1 className="rise mt-5 text-5xl sm:text-6xl leading-[0.98] font-semibold"
                 style={{ animationDelay: "60ms" }}>
@@ -150,7 +150,7 @@ export default function Landing() {
           </div>
 
           {/* Manifest card */}
-          <div className="rise" style={{ animationDelay: "300ms" }}>
+          <div className="rise min-w-0" style={{ animationDelay: "300ms" }}>
             <div className="card overflow-hidden shadow-2xl">
               <div className="flex items-center gap-2 px-4 py-3 border-b border-[var(--color-line)]">
                 <span className="dot" style={{ background: "#ff5f57" }} />
