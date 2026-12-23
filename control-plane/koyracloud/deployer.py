@@ -610,6 +610,10 @@ class Deployer:
                 emit(f"[koyra] {commit[:12]} (build {args_hash}) already in the "
                      "registry → reusing the image (no rebuild)")
             else:
+                # For the "devDependencies skipped" hint; docker's own output does
+                # not show the value.
+                if build_args.get("NODE_ENV") == "production":
+                    build_log_lines.append("NODE_ENV=production")
                 for line in self.docker.image_build(image, str(build_ctx), build_args,
                                                     str(build_ctx / dockerfile)):
                     build_log_lines.append(line)
