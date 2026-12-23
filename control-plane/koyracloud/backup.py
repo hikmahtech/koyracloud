@@ -179,7 +179,10 @@ class BackupLoop:
     def tick(self) -> bool:
         try:
             last = self._last_recorded()
-            if last and not last.exists():
+            newest = latest_backup(self.backup_dir)
+            # A newer snapshot means the recorded one was pruned before the record
+            # was updated (a kill in between, or an older release ran for a while).
+            if last and not last.exists() and not (newest and newest.name > last.name):
                 # Writing now would fill the disk under the mount point and
                 # report success for a backup that is lost with this node. Look
                 # for that very file: older ones may lie under the mount point.
@@ -188,7 +191,7 @@ class BackupLoop:
                     f"the last snapshot, {last}, is gone; is its disk mounted? If it is, "
                     "that snapshot was deleted, or written while the disk was not "
                     f"mounted: delete {self.record} to start again")
-            if not last and latest_backup(self.backup_dir) is None:
+            if not last and newest is None:
                 print(f"[koyra:backup] {self.backup_dir} has no snapshots yet; if it "
                       "should, check that its disk is mounted", flush=True)
             dest = backup_once(self.db_file, self.backup_dir, self.keep)

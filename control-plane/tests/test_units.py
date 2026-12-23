@@ -825,6 +825,15 @@ def test_unwritable_record_does_not_fail_a_good_backup(tmp_path, capsys):
     assert "could not write" in capsys.readouterr().out
 
 
+def test_backup_goes_on_when_the_recorded_snapshot_was_pruned(tmp_path):
+    db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
+    loop = backup.BackupLoop(db, bdir, 43200, keep=1)
+    old = backup.backup_once(db, bdir, keep=1, stamp="20260101-000000")
+    loop._write_record(old)
+    backup.backup_once(db, bdir, keep=1, stamp="20260102-000000")   # record not updated
+    assert not old.exists() and loop.tick()
+
+
 def test_prune_never_deletes_the_snapshot_just_written(tmp_path):
     db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
     backup.backup_once(db, bdir, keep=1, stamp="20990101-000000")   # clock was ahead
