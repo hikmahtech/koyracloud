@@ -128,6 +128,9 @@ class BackupLoop:
         self.interval_s = interval_s
         self.keep = keep
         self._stop = threading.Event()
+        # Written beside the DB (local disk) after each good backup: the backup
+        # directory. Its mtime is the time of the last good backup.
+        self.record = db_file.with_name(db_file.name + ".backup-dir")
         # Kept in memory, not read from the directory on each scrape: a dead NFS
         # mount would hang /metrics. The start time stands in until run() has
         # looked for existing snapshots.
@@ -138,29 +141,40 @@ class BackupLoop:
         """Seconds since the last good backup, or since start if there is none."""
         return max(0, int(time.time() - self._since))
 
+    def _recorded(self) -> bool:
+        """True when a good backup was made to this same directory before."""
+        return self.record.exists() and self.record.read_text() == str(self.backup_dir)
+
     def load_existing(self) -> None:
-        """Take the age from the newest snapshot on disk, so restarts while
-        backups fail don't keep resetting it."""
+        """Take the age from the last good backup, so restarts while backups
+        fail don't keep resetting it."""
         try:
+            if self._recorded():
+                self._since = self.record.stat().st_mtime
             snaps = sorted(self.backup_dir.glob("koyracloud-*.db"))
-            if snaps:
+            self.snapshots = len(snaps)
+            if snaps and not self._recorded():
                 self._since = snaps[-1].stat().st_mtime
-                self.snapshots = len(snaps)
         except OSError as e:
             print(f"[koyra:backup] cannot read {self.backup_dir}: {e}", flush=True)
 
     def tick(self) -> bool:
         try:
+            if self._recorded() and latest_backup(self.backup_dir) is None:
+                # Writing now would fill the disk under the mount point and
+                # report success for a backup that is lost with this node.
+                self.snapshots = 0
+                raise RuntimeError(
+                    f"{self.backup_dir} held snapshots before and is now empty; is its "
+                    f"disk mounted? If you emptied it on purpose, delete {self.record}")
             dest = backup_once(self.db_file, self.backup_dir, self.keep)
+            self.record.write_text(str(self.backup_dir))
             self._since = time.time()
             self.snapshots = len(list(self.backup_dir.glob("koyracloud-*.db")))
         except Exception as e:  # noqa: BLE001 — never let backup kill the loop
             print(f"[koyra:backup] FAILED: {type(e).__name__}: {e}", flush=True)
             return False
         print(f"[koyra:backup] wrote {dest} ({self.snapshots} kept)", flush=True)
-        if self.snapshots == 1:
-            print(f"[koyra:backup] it is the only snapshot in {self.backup_dir}; if "
-                  "there were older ones, check that the disk is mounted", flush=True)
         return True
 
     def run(self):

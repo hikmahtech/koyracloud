@@ -25,7 +25,9 @@ A `BackupLoop` takes a consistent online snapshot every `KOYRA_BACKUP_INTERVAL_H
 NFS export backed elsewhere) so one volume failure can't take the DB and every
 backup with it. Each backup is checked before it counts, and failures show in the
 control-plane log (`[koyra:backup] FAILED`) and in `koyracloud_backup_age_seconds`
-(see [MONITORING.md](MONITORING.md)). Same-volume backups only protect against corruption/`rm`, not
+(see [MONITORING.md](MONITORING.md)). If the directory held snapshots and is suddenly
+empty, backups fail until its disk is mounted again. If you emptied it on purpose,
+delete `koyracloud.db.backup-dir` next to the DB. Same-volume backups only protect against corruption/`rm`, not
 volume loss.
 
 ## Restore

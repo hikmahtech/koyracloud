@@ -793,6 +793,27 @@ def test_backup_age_survives_a_restart(tmp_path):
     assert loop.age_seconds() >= 90000 and loop.snapshots == 1
 
 
+def test_backup_fails_when_the_backup_disk_is_not_mounted(tmp_path, capsys):
+    db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
+    assert backup.BackupLoop(db, bdir, 43200, 3).tick()
+    disk = bdir.rename(tmp_path / "unmounted")
+    bdir.mkdir()                                  # the bare mount point
+
+    loop = backup.BackupLoop(db, bdir, 43200, 3)  # as after a reboot
+    os.utime(loop.record, (time.time() - 90000,) * 2)
+    loop.load_existing()
+    assert not loop.tick() and "is its disk mounted" in capsys.readouterr().out
+    assert loop.age_seconds() >= 90000 and loop.snapshots == 0
+    assert list(bdir.iterdir()) == []             # nothing written under the mount
+
+    bdir.rmdir()
+    disk.rename(bdir)                             # mounted again
+    assert loop.tick() and loop.snapshots >= 1 and loop.age_seconds() < 60
+
+    # A newly configured directory starts empty, and that is fine.
+    assert backup.BackupLoop(db, tmp_path / "new", 43200, 3).tick()
+
+
 def test_undeletable_old_snapshot_does_not_fail_the_backup(tmp_path, capsys):
     db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
     (bdir / "koyracloud-20250101-000000.db").mkdir(parents=True)   # cannot be unlinked
@@ -816,7 +837,6 @@ def test_failed_backup_is_logged_and_keeps_old_snapshots(tmp_path, monkeypatch, 
     db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
     loop = backup.BackupLoop(db, bdir, interval_s=43200, keep=1)
     assert loop.tick() and loop.snapshots == 1
-    assert "only snapshot" in capsys.readouterr().out
     loop._since -= 1000
 
     def bad(_):
