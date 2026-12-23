@@ -56,6 +56,10 @@ class DockerControl(Protocol):
         """Run a one-shot job container to completion; return (exit_code,
         combined output). Raises ``TimeoutError`` past ``timeout``."""
 
+    def remove_job(self, name: str) -> None:
+        """Stop and remove a job container; fine if it is already gone. Raises
+        when it could not be removed."""
+
 
 class CLIDockerControl:
     def __init__(self, docker_bin: str = "docker", context: str | None = None,
@@ -87,6 +91,12 @@ class CLIDockerControl:
         args.append(context_dir)
         yield f"building image {tag}"
         yield from self._stream(args)
+
+    def remove_job(self, name: str) -> None:
+        r = subprocess.run([*self._base, "rm", "-f", name],
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode != 0 and "no such container" not in r.stderr.lower():
+            raise RuntimeError(f"could not remove job container {name}: {r.stderr.strip()}")
 
     def image_tag(self, src: str, dst: str) -> None:
         subprocess.run([*self._base, "tag", src, dst], check=True)

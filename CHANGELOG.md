@@ -15,6 +15,12 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **Apps recover by themselves when Redis restarts** — a restart wipes the per-app Redis users,
+  which were only re-created by a deploy, so every app with `redis: true` lost its login until then.
+  The control plane now restores missing users within a minute, and exports
+  `koyracloud_redis_acl_users_missing` (#88, #90).
+- **A restart during a cron run no longer stops that job for good** — the interrupted run is marked
+  failed once it is past the job timeout, and the schedule continues (#90).
 - **Deploys of services with more than 6 copies converge** — the status call kept only the first
   6 tasks, so the deploy wait could never count 7 or more new tasks and timed out (#104).
 

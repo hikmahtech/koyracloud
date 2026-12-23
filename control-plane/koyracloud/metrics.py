@@ -21,6 +21,8 @@ from koyracloud.monitor import _primary_host
 # A Redis pinger returns True when the control plane can reach the shared Redis.
 # None means Redis isn't configured on this instance — the metric is then omitted.
 RedisPing = Callable[[], bool]
+# Number of apps whose Redis ACL user is missing; None when Redis can't be asked.
+RedisUsersMissing = Callable[[], "int | None"]
 
 
 def _esc(v: str) -> str:
@@ -35,6 +37,7 @@ def _metric(name: str, value, labels: dict[str, str] | None = None) -> str:
 
 
 def render(db: Database, *, redis_ping: RedisPing | None = None,
+           redis_users_missing: RedisUsersMissing | None = None,
            now: dt.datetime | None = None) -> str:
     """Render the full /metrics body (text exposition format 0.0.4)."""
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -87,9 +90,20 @@ def render(db: Database, *, redis_ping: RedisPing | None = None,
         for a in apps:
             out.append(_metric("koyracloud_app_visitors_24h", visitors.get(a.id, 0), {"app": a.name}))
 
+    redis_up = redis_ping is not None and redis_ping()
     if redis_ping is not None:
         out += ["# HELP koyracloud_redis_up Control plane can reach the shared Redis (1/0).",
                 "# TYPE koyracloud_redis_up gauge",
-                _metric("koyracloud_redis_up", 1 if redis_ping() else 0)]
+                _metric("koyracloud_redis_up", 1 if redis_up else 0)]
+
+    # redis_up pings as the admin user, which survives a Redis restart; the
+    # per-app users do not. This is the signal that apps can log in.
+    # Not asked when the ping failed: a second timeout could outlast the scrape,
+    # and then redis_up 0 would be lost too.
+    missing = redis_users_missing() if redis_up and redis_users_missing else None
+    if missing is not None:
+        out += ["# HELP koyracloud_redis_acl_users_missing Apps whose Redis user is missing, so they cannot log in.",
+                "# TYPE koyracloud_redis_acl_users_missing gauge",
+                _metric("koyracloud_redis_acl_users_missing", missing)]
 
     return "\n".join(out) + "\n"

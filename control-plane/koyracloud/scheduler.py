@@ -55,6 +55,44 @@ def due_jobs(db: Database, now: dt.datetime | None = None) -> list[int]:
     return out
 
 
+def _job_container(cron_job_id: int, run_id: int) -> str:
+    return f"koyra-cron-{cron_job_id}-{run_id}"
+
+
+def reap_stale_runs(db: Database, docker: DockerControl, timeout: int,
+                    now: dt.datetime | None = None) -> int:
+    """Fail runs still "running" past the job timeout. ``launch`` always closes a
+    run within it, so such a run lost its control plane to a restart, and would
+    otherwise make ``due_jobs`` skip the job forever.
+
+    The container outlives the control plane that started it, so remove it first:
+    closing the run while it lives would let a second copy start beside it. If it
+    can't be removed the run stays open and the next tick tries again."""
+    cutoff = (now or _utcnow()) - dt.timedelta(seconds=timeout + 60)
+    with db.session() as s:
+        stale = [(r.id, r.cron_job_id)
+                 for r in s.query(CronRun).filter_by(status="running").all()
+                 if _as_utc(r.started_at) < cutoff]
+    reaped = 0
+    for run_id, job_id in stale:
+        try:
+            docker.remove_job(_job_container(job_id, run_id))
+        except Exception as e:  # noqa: BLE001 — retry on the next tick
+            print(f"[koyra:cron] run {run_id} is stale but still open: {e}", flush=True)
+            continue
+        with db.session() as s:
+            run = s.get(CronRun, run_id)
+            if run is None or run.status != "running":
+                continue
+            run.status = "failed"
+            run.finished_at = _utcnow()
+            run.log = ("[koyra] interrupted: the control plane restarted during this "
+                       "run, so its result and output are unknown")
+            s.commit()
+            reaped += 1
+    return reaped
+
+
 def launch(db: Database, docker: DockerControl, settings: Settings,
            crypto: CryptoBox, cron_job_id: int, *,
            now: dt.datetime | None = None) -> int | None:
@@ -101,7 +139,7 @@ def launch(db: Database, docker: DockerControl, settings: Settings,
         s.commit()
         run_id = run.id
 
-    name = f"koyra-cron-{cron_job_id}-{run_id}"
+    name = _job_container(cron_job_id, run_id)
     status, exit_code, log = "success", 0, ""
     try:
         exit_code, log = docker.run_job(name, image, command, env=env,
@@ -131,6 +169,7 @@ class CronScheduler:
         self.crypto = crypto
         self.tick = tick_seconds
         self._stop = threading.Event()
+        self._reaper: threading.Thread | None = None
 
     def _spawn(self, cron_job_id: int) -> None:
         # Each job runs in its own thread so a long job never blocks the loop or
@@ -140,10 +179,24 @@ class CronScheduler:
             args=(self.db, self.docker, self.settings, self.crypto, cron_job_id),
             daemon=True).start()
 
+    def _reap(self) -> None:
+        try:
+            reap_stale_runs(self.db, self.docker, self.settings.cron_job_timeout)
+        except Exception as e:  # noqa: BLE001 — retry on the next tick
+            print(f"[koyra:cron] stale-run check failed: {e}", flush=True)
+
+    def _start_reaper(self) -> None:
+        # Own thread, one at a time: removing a stuck container can take 30s and
+        # must not hold up other apps' jobs.
+        if self._reaper is None or not self._reaper.is_alive():
+            self._reaper = threading.Thread(target=self._reap, daemon=True)
+            self._reaper.start()
+
     def run(self) -> None:
         self._stop.wait(min(self.tick, 30))   # let startup settle
         while not self._stop.is_set():
             try:
+                self._start_reaper()
                 for jid in due_jobs(self.db):
                     self._spawn(jid)
             except Exception:  # noqa: BLE001 — never let the loop die

@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from sqlalchemy import or_
 
 from koyracloud import (analytics, auth, github, metrics as kmetrics, monitor, notifier,
-                        scheduler, webhooks)
+                        redisbus, scheduler, webhooks)
 from koyracloud.ratelimit import RateLimiter
 from koyracloud.cloudflare import Cloudflare
 from koyracloud.config import DEV_SESSION_SECRET as _DEV_SESSION_SECRET, Settings, get_settings
@@ -317,10 +317,18 @@ def create_app(
         except Exception:
             return False
 
+    def _redis_users_missing() -> int | None:
+        try:
+            return len(redisbus.missing_users(db, deployer._get_redis_admin()))
+        except Exception:  # noqa: BLE001 — koyracloud_redis_up reports an unreachable Redis
+            return None
+
     @app.get("/metrics")
     def metrics_endpoint():
         ping = _redis_ping if settings.redis_admin_password else None
-        return Response(kmetrics.render(db, redis_ping=ping),
+        return Response(kmetrics.render(
+                            db, redis_ping=ping,
+                            redis_users_missing=_redis_users_missing if ping else None),
                         media_type="text/plain; version=0.0.4")
 
     @app.get("/api/config")
@@ -878,7 +886,7 @@ def create_app(
             pass
         if redis_user:  # drop the scoped ACL user from the shared instance
             try:
-                deployer._get_redis_admin().delete_user(redis_user)
+                redisbus.drop_user(deployer._get_redis_admin(), redis_user)
             except Exception:  # noqa: BLE001
                 pass
         return Response(status_code=204)
@@ -1309,6 +1317,9 @@ def create_app(
             notify_event(app_id, "recovered" if state == "up" else "down")
         monitor.UptimeMonitor(db, settings.uptime_interval,
                               on_transition=_on_transition).start()
+
+    if run_async and settings.redis_admin_password:
+        redisbus.AclReconciler(db, crypto, deployer._get_redis_admin()).start()
 
     # Cron scheduler: launch due jobs as Swarm run-to-completion jobs each tick.
     if run_async and settings.cron_enabled:

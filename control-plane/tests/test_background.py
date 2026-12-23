@@ -1,5 +1,6 @@
 """Workers + cron + shared-Redis: provisioning, scheduler, and a full deploy."""
 import datetime as dt
+import threading
 from dataclasses import replace
 
 import pytest
@@ -69,6 +70,46 @@ def test_provision_creates_user_and_is_stable(env):
         assert s.get(AppRedis, app_id) is not None  # one stored credential
 
 
+def test_redis_restart_restores_missing_acl_users_only(env):
+    db, crypto, admin = env["db"], env["crypto"], env["redis_admin"]
+    for name in ("one", "two"):
+        redisbus.provision(db, crypto, env["settings"], admin, _make_app(db, name), name)
+    before = dict(admin.users)
+    assert redisbus.restore_missing_users(db, crypto, admin) == []
+    del admin.users["app-two"]                                # wiped by a restart
+    assert redisbus.missing_users(db, admin) == ["app-two"]
+    assert redisbus.restore_missing_users(db, crypto, admin) == ["app-two"]
+    assert admin.users == before                              # same password + prefix
+
+
+def test_restore_does_not_revive_an_app_deleted_meanwhile(env, monkeypatch):
+    db, crypto, admin = env["db"], env["crypto"], env["redis_admin"]
+    monkeypatch.setattr(redisbus, "missing_users", lambda *_: ["app-gone"])
+    assert redisbus.restore_missing_users(db, crypto, admin) == []
+    assert admin.users == {}
+
+
+def test_restore_continues_past_a_bad_row(env):
+    db, crypto, admin = env["db"], env["crypto"], env["redis_admin"]
+    for name in ("one", "two"):
+        redisbus.provision(db, crypto, env["settings"], admin, _make_app(db, name), name)
+    with db.session() as s:
+        s.query(AppRedis).filter_by(username="app-one").one().password_encrypted = "garbage"
+        s.commit()
+    admin.users.clear()
+    assert redisbus.restore_missing_users(db, crypto, admin) == ["app-two"]
+
+
+def test_reconciler_survives_an_unreachable_redis(env, capsys):
+    class Down:
+        def list_users(self):
+            raise ConnectionError("nope")
+    r = redisbus.AclReconciler(env["db"], env["crypto"], Down())
+    r.tick()
+    r.tick()
+    assert capsys.readouterr().out.count("ACL check failed") == 1
+
+
 def test_provision_fails_without_instance_redis(env):
     app_id = _make_app(env["db"])
     s = replace(env["settings"], redis_admin_password="")
@@ -122,6 +163,59 @@ def test_due_jobs_skips_running(env):
 
 
 # --- scheduler.launch -------------------------------------------------------
+def test_reap_unblocks_a_job_whose_run_was_orphaned_by_a_restart(env):
+    db = env["db"]
+    app_id = _make_app(db, live=True)
+    started = _now() - dt.timedelta(hours=2)
+    with db.session() as s:
+        job = CronJob(app_id=app_id, name="j", schedule="0 * * * *", command="true",
+                      created_at=started, last_run_at=started)
+        s.add(job)
+        s.flush()
+        s.add(CronRun(cron_job_id=job.id, status="running", started_at=started))
+        s.commit()
+        jid = job.id
+    assert scheduler.due_jobs(db) == []                       # wedged
+    docker = env["docker"]
+    # Inside the timeout the run may still be alive (old task, start-first update).
+    assert scheduler.reap_stale_runs(db, docker, 600, now=started + dt.timedelta(seconds=600)) == 0
+    assert docker.removed_jobs == []
+
+    class Stuck:
+        def remove_job(self, name):
+            raise RuntimeError("daemon unreachable")
+    # Its container may still run: keep skipping the job rather than start a copy.
+    assert scheduler.reap_stale_runs(db, Stuck(), 600) == 0
+    assert scheduler.due_jobs(db) == []
+
+    assert scheduler.reap_stale_runs(db, docker, 600) == 1
+    assert docker.removed_jobs == [f"koyra-cron-{jid}-1"]
+    with db.session() as s:
+        run = s.query(CronRun).one()
+        assert run.status == "failed" and run.finished_at and "restarted" in run.log
+    assert scheduler.due_jobs(db) == [jid]
+
+
+def test_a_stuck_reaper_does_not_hold_up_other_jobs(env, monkeypatch):
+    release, calls = threading.Event(), []
+
+    def stuck(*_):
+        calls.append(1)
+        release.wait(5)
+    monkeypatch.setattr(scheduler, "reap_stale_runs", stuck)
+    cs = scheduler.CronScheduler(env["db"], env["docker"], env["settings"], env["crypto"])
+    cs._start_reaper()          # returns while the reaper is still stuck
+    cs._start_reaper()          # and does not pile up a second one
+    assert cs._reaper.is_alive() and calls == [1]
+    release.set()
+    cs._reaper.join(5)
+
+    def broken(*_):
+        raise RuntimeError("db locked")
+    monkeypatch.setattr(scheduler, "reap_stale_runs", broken)
+    cs._reap()                  # logged, never raised
+
+
 def test_launch_runs_job_and_records_success(env):
     app_id = _make_app(env["db"], live=True)
     jid = _add_cron(env["db"], app_id)

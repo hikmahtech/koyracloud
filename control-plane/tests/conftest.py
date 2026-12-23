@@ -39,6 +39,7 @@ class FakeDocker:
         self.tagged = []
         self.events = []   # ordered record of calls
         self.jobs = []     # run_job calls (cron)
+        self.removed_jobs = []
         self.job_exit = 0  # exit code run_job returns
         self.job_log = ""  # output run_job returns
         # service_status override: service name -> status dict, or a LIST of
@@ -95,6 +96,9 @@ class FakeDocker:
                           "env": env or {}, "networks": networks or []})
         return (self.job_exit, self.job_log)
 
+    def remove_job(self, name):
+        self.removed_jobs.append(name)
+
 
 class FakeRedisAdmin:
     def __init__(self):
@@ -106,6 +110,9 @@ class FakeRedisAdmin:
 
     def delete_user(self, username):
         self.deleted.append(username)
+
+    def list_users(self):
+        return ["default", *self.users]
 
 
 def make_fake_cloner(manifest_text=LENS_MANIFEST):
