@@ -1,5 +1,6 @@
 """Workers + cron + shared-Redis: provisioning, scheduler, and a full deploy."""
 import datetime as dt
+import threading
 from dataclasses import replace
 
 import pytest
@@ -193,6 +194,26 @@ def test_reap_unblocks_a_job_whose_run_was_orphaned_by_a_restart(env):
         run = s.query(CronRun).one()
         assert run.status == "failed" and run.finished_at and "restarted" in run.log
     assert scheduler.due_jobs(db) == [jid]
+
+
+def test_a_stuck_reaper_does_not_hold_up_other_jobs(env, monkeypatch):
+    release, calls = threading.Event(), []
+
+    def stuck(*_):
+        calls.append(1)
+        release.wait(5)
+    monkeypatch.setattr(scheduler, "reap_stale_runs", stuck)
+    cs = scheduler.CronScheduler(env["db"], env["docker"], env["settings"], env["crypto"])
+    cs._start_reaper()          # returns while the reaper is still stuck
+    cs._start_reaper()          # and does not pile up a second one
+    assert cs._reaper.is_alive() and calls == [1]
+    release.set()
+    cs._reaper.join(5)
+
+    def broken(*_):
+        raise RuntimeError("db locked")
+    monkeypatch.setattr(scheduler, "reap_stale_runs", broken)
+    cs._reap()                  # logged, never raised
 
 
 def test_launch_runs_job_and_records_success(env):

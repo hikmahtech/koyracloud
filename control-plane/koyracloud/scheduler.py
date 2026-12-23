@@ -169,6 +169,7 @@ class CronScheduler:
         self.crypto = crypto
         self.tick = tick_seconds
         self._stop = threading.Event()
+        self._reaper: threading.Thread | None = None
 
     def _spawn(self, cron_job_id: int) -> None:
         # Each job runs in its own thread so a long job never blocks the loop or
@@ -178,11 +179,24 @@ class CronScheduler:
             args=(self.db, self.docker, self.settings, self.crypto, cron_job_id),
             daemon=True).start()
 
+    def _reap(self) -> None:
+        try:
+            reap_stale_runs(self.db, self.docker, self.settings.cron_job_timeout)
+        except Exception as e:  # noqa: BLE001 — retry on the next tick
+            print(f"[koyra:cron] stale-run check failed: {e}", flush=True)
+
+    def _start_reaper(self) -> None:
+        # Own thread, one at a time: removing a stuck container can take 30s and
+        # must not hold up other apps' jobs.
+        if self._reaper is None or not self._reaper.is_alive():
+            self._reaper = threading.Thread(target=self._reap, daemon=True)
+            self._reaper.start()
+
     def run(self) -> None:
         self._stop.wait(min(self.tick, 30))   # let startup settle
         while not self._stop.is_set():
             try:
-                reap_stale_runs(self.db, self.docker, self.settings.cron_job_timeout)
+                self._start_reaper()
                 for jid in due_jobs(self.db):
                     self._spawn(jid)
             except Exception:  # noqa: BLE001 — never let the loop die
