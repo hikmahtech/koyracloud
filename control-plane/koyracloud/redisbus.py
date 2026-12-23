@@ -8,6 +8,8 @@ same way ``DockerControl`` is faked.
 from __future__ import annotations
 
 import secrets
+import threading
+import time
 from typing import Protocol
 
 from koyracloud.config import Settings
@@ -44,6 +46,9 @@ class RedisAdmin(Protocol):
     def delete_user(self, username: str) -> None:
         """Drop the ACL user (best-effort teardown)."""
 
+    def list_users(self) -> list[str]:
+        """Names of every ACL user on the instance. Raises on failure."""
+
 
 class RedisClientAdmin:
     """Live implementation against the shared Redis, authenticated as the admin
@@ -68,6 +73,67 @@ class RedisClientAdmin:
 
     def delete_user(self, username: str) -> None:
         self._conn().execute_command("ACL", "DELUSER", username)
+
+    def list_users(self) -> list[str]:
+        return list(self._conn().execute_command("ACL", "USERS"))
+
+
+def missing_users(db: Database, admin: RedisAdmin) -> list[tuple[str, str]]:
+    """(username, encrypted password) of every app credential Redis has no ACL
+    user for. Reads Redis BEFORE the DB: an app deleted in between is then either
+    still listed by Redis or already gone from the DB, never reported missing."""
+    present = set(admin.list_users())
+    with db.session() as s:
+        return [(r.username, r.password_encrypted) for r in s.query(AppRedis).all()
+                if r.username not in present]
+
+
+def restore_missing_users(db: Database, crypto: CryptoBox, admin: RedisAdmin) -> list[str]:
+    """Re-create the ACL users a Redis restart wiped (they live in its memory
+    only) and return their names. The stored password is reused, so running
+    containers recover on their next connect, with no redeploy."""
+    restored = []
+    for username, encrypted in missing_users(db, admin):
+        try:
+            # The prefix comes from the stored username, which is what the
+            # running containers hold, even if the app was renamed since.
+            admin.set_user(username, crypto.decrypt(encrypted),
+                           username.removeprefix("app-"))
+            restored.append(username)
+        except Exception as e:  # noqa: BLE001 — one bad row must not block the rest
+            print(f"[koyra:redis] could not restore ACL user {username}: "
+                  f"{type(e).__name__}", flush=True)
+    return restored
+
+
+class AclReconciler:
+    """Loop, not a one-shot at boot: Redis can restart at any time, including
+    just after the control plane."""
+
+    def __init__(self, db: Database, crypto: CryptoBox, admin: RedisAdmin,
+                 interval_seconds: int = 60):
+        self.db, self.crypto, self.admin = db, crypto, admin
+        self.interval = interval_seconds
+        self._last_error = ""
+
+    def tick(self) -> None:
+        try:
+            for username in restore_missing_users(self.db, self.crypto, self.admin):
+                print(f"[koyra:redis] restored ACL user {username}", flush=True)
+            self._last_error = ""
+        except Exception as e:  # noqa: BLE001 — never let the loop die
+            error = type(e).__name__
+            if error != self._last_error:   # log an outage once, not every minute
+                print(f"[koyra:redis] ACL check failed: {error}", flush=True)
+            self._last_error = error
+
+    def _run(self) -> None:
+        while True:
+            self.tick()
+            time.sleep(self.interval)
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, daemon=True).start()
 
 
 def provision(db: Database, crypto: CryptoBox, settings: Settings,

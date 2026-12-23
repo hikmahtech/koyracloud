@@ -41,6 +41,7 @@ counts that must stay internal — keep `/metrics` off any public ingress.
 | `koyracloud_app_up` | gauge | `app`, `host` | 1/0 from the uptime monitor (apps with a known state only) |
 | `koyracloud_deploys_total` | counter | `status` | deploy rows by status (`live`/`failed`/…) |
 | `koyracloud_redis_up` | gauge | — | control plane can reach the shared Redis (omitted if Redis isn't configured) |
+| `koyracloud_redis_acl_users_missing` | gauge | — | apps whose Redis user is missing, so they cannot log in. The control plane restores them within a minute; a value that stays above 0 means the restore fails (omitted if Redis can't be reached) |
 | `koyracloud_app_views_total` | counter | `app` | pageviews from the built-in analytics beacon (all time) |
 | `koyracloud_app_visitors_24h` | gauge | `app` | unique cookieless visitors in the last 24h |
 

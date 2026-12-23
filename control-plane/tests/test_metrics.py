@@ -75,6 +75,13 @@ def test_redis_metric_omitted_when_unconfigured(env):
     assert "koyracloud_redis_up" not in text
 
 
+def test_missing_redis_users_are_reported_and_omitted_when_unknown(env):
+    text = metrics.render(env["db"], redis_ping=lambda: True, redis_users_missing=lambda: 2)
+    assert "koyracloud_redis_acl_users_missing 2" in text
+    text = metrics.render(env["db"], redis_ping=lambda: False, redis_users_missing=lambda: None)
+    assert "koyracloud_redis_acl_users_missing" not in text
+
+
 def test_redis_down_renders_zero(env):
     _seed(env["db"])
     text = metrics.render(env["db"], redis_ping=lambda: False)

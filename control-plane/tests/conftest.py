@@ -107,6 +107,9 @@ class FakeRedisAdmin:
     def delete_user(self, username):
         self.deleted.append(username)
 
+    def list_users(self):
+        return ["default", *self.users]
+
 
 def make_fake_cloner(manifest_text=LENS_MANIFEST):
     def cloner(repo_url, ref, token, dest: Path) -> str:

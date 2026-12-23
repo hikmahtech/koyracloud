@@ -55,6 +55,23 @@ def due_jobs(db: Database, now: dt.datetime | None = None) -> list[int]:
     return out
 
 
+def reap_stale_runs(db: Database, timeout: int, now: dt.datetime | None = None) -> int:
+    """Fail runs still "running" past the job timeout. ``launch`` always closes a
+    run within it, so such a run lost its control plane to a restart, and would
+    otherwise make ``due_jobs`` skip the job forever."""
+    cutoff = (now or _utcnow()) - dt.timedelta(seconds=timeout + 60)
+    with db.session() as s:
+        stale = [r for r in s.query(CronRun).filter_by(status="running").all()
+                 if _as_utc(r.started_at) < cutoff]
+        for r in stale:
+            r.status = "failed"
+            r.finished_at = _utcnow()
+            r.log = ("[koyra] interrupted: the control plane restarted during this "
+                     "run, so its result and output are unknown")
+        s.commit()
+        return len(stale)
+
+
 def launch(db: Database, docker: DockerControl, settings: Settings,
            crypto: CryptoBox, cron_job_id: int, *,
            now: dt.datetime | None = None) -> int | None:
@@ -144,6 +161,7 @@ class CronScheduler:
         self._stop.wait(min(self.tick, 30))   # let startup settle
         while not self._stop.is_set():
             try:
+                reap_stale_runs(self.db, self.settings.cron_job_timeout)
                 for jid in due_jobs(self.db):
                     self._spawn(jid)
             except Exception:  # noqa: BLE001 — never let the loop die
