@@ -834,6 +834,35 @@ def test_backup_goes_on_when_the_recorded_snapshot_was_pruned(tmp_path):
     assert not old.exists() and loop.tick()
 
 
+def test_restart_waits_until_the_next_backup_is_due(tmp_path):
+    db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
+
+    def restart():
+        loop = backup.BackupLoop(db, bdir, 43200, 3)
+        loop.load_existing()
+        return loop
+
+    assert restart()._first_wait() == 0                  # no backup yet
+    first = restart()
+    assert first.tick()
+    os.utime(first.record, (time.time() - 40000,) * 2)
+    assert 3100 < restart()._first_wait() <= 3200        # the age carries over
+    os.utime(first.record, (time.time() - 50000,) * 2)
+    assert restart()._first_wait() == 0                  # overdue
+    os.utime(first.record)
+    bdir.rename(tmp_path / "unmounted")
+    assert restart()._first_wait() == 0                  # disk gone: say so now
+
+
+def test_run_makes_no_backup_right_after_a_restart(tmp_path):
+    db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
+    assert backup.BackupLoop(db, bdir, 43200, 3).tick()
+    loop = backup.BackupLoop(db, bdir, 43200, 3)
+    loop.tick = lambda: pytest.fail("backed up too early")
+    loop._stop.wait = lambda _: loop._stop.set()
+    loop.run()
+
+
 def test_prune_never_deletes_the_snapshot_just_written(tmp_path):
     db, bdir = _db(tmp_path / "koyracloud.db"), tmp_path / "backups"
     backup.backup_once(db, bdir, keep=1, stamp="20990101-000000")   # clock was ahead

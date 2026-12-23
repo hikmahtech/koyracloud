@@ -204,8 +204,24 @@ class BackupLoop:
         print(f"[koyra:backup] wrote {dest} ({self.snapshots} kept)", flush=True)
         return True
 
+    def _first_wait(self) -> float:
+        """Seconds until the next backup is due. A backup at every start would
+        let a few restarts push out days of history. 0 (check now) when the last
+        snapshot can't be found."""
+        try:
+            last = self._last_recorded()
+            if last and last.exists():
+                return max(0, self.interval_s - self.age_seconds())
+        except OSError:
+            pass   # tick() reports it
+        return 0
+
     def run(self):
         self.load_existing()
+        wait = self._first_wait()
+        if wait:
+            print(f"[koyra:backup] next backup in {wait // 60} min", flush=True)
+            self._stop.wait(wait)
         while not self._stop.is_set():
             ok = self.tick()
             self._stop.wait(self.interval_s if ok
