@@ -15,6 +15,9 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **A failed build no longer copies env values into the deploy log** — the error quoted the whole
+  `docker build` command, `--build-arg` values included, and also went out in the failure email and
+  webhook.
 - **Apps recover by themselves when Redis restarts** — a restart wipes the per-app Redis users,
   which were only re-created by a deploy, so every app with `redis: true` lost its login until then.
   The control plane now restores missing users within a minute, and exports

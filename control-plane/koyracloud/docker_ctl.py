@@ -78,7 +78,9 @@ class CLIDockerControl:
         for line in proc.stdout:
             yield line.rstrip("\n")
         if proc.wait() != 0:
-            raise RuntimeError(f"`docker {' '.join(args)}` exited {proc.returncode}")
+            # Never the full command: a build's --build-arg flags hold env values,
+            # and this text reaches the deploy log, the email and the webhook.
+            raise RuntimeError(f"`docker {args[0]}` exited {proc.returncode}")
 
     def image_build(self, tag: str, context_dir: str,
                     build_args: dict | None = None,
