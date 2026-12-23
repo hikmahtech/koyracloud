@@ -6,7 +6,7 @@ This is the homelab that doesn't quite pay for itself.
 
 ## The Gap
 
-A Docker Swarm can scale to dozens of nodes, but most homelabs are one or two machines. Kubernetes is right out. Docker Compose is easy, but you end up with brittle shell scripts and manual DNS entries. You need Traefik for HTTPS termination, ACME for certs, NFS for state, container registry auth, a health-check strategy. By the time you've done it right, you've spent a month learning infrastructure and you're exhausted.
+A Docker Swarm can scale to dozens of nodes, but most homelabs are one or two machines. Kubernetes is [more machinery than this job needs](/blog/you-dont-need-kubernetes). Docker Compose is easy, but you end up with brittle shell scripts and manual DNS entries. You need Traefik for HTTPS termination, ACME for certs, NFS for state, container registry auth, a health-check strategy. By the time you've done it right, you've spent a month learning infrastructure and you're exhausted.
 
 The irony is that your metal is capable. A i7 from five years ago, 32GB RAM, and a gigabit NIC can run a lot of real software. But the friction between "I wrote this app" and "it's running somewhere people can use it" is still higher than it should be.
 
@@ -18,7 +18,7 @@ What if your homelab felt like that? Not the full Heroku experience—no auto-sc
 
 That's the layer you're missing. Not Kubernetes. Not raw Docker. Something in between. A thin operator's layer that handles HTTPS, DNS, storage, container registry, health checks, rollbacks, and background jobs. One person, trusted code, internal or client apps.
 
-The setup cost is real—you still need Traefik, NFS, a domain with wildcard DNS, GitHub OAuth. But you set it up once. Then every app after that costs nothing. A new side project goes from two weeks of yak-shaving to "I wrote a Python script and pushed it; it's now at myapp.my-domain.com with a real certificate and a Redis backend."
+The setup cost is real—you still need Traefik, a domain with wildcard DNS, a GitHub App for sign-in, and NFS once you have more than one node. But you set it up once. Then every app after that costs nothing. A new side project goes from two weeks of yak-shaving to "I wrote a Python script and pushed it; it's now at myapp.my-domain.com with a real certificate and a Redis backend."
 
 Over a year, a homelab like that pays for itself in time saved alone. The hardware stops being a expensive hobby and becomes actual infrastructure.
 
@@ -30,9 +30,9 @@ What you do get: the convenience layer removed. No more hand-writing configurati
 
 ## Actually Doing It
 
-The implementation isn't magic. It sits between your Swarm and your apps: a control plane that watches your repos, builds images, manages persistent storage, wires up HTTPS and DNS, injects secrets, handles rollbacks. It's open-source, AGPL-licensed, built for real production use. The setup is straightforward: a few machines running Swarm, Traefik already handling certs, NFS exporting storage, and the control plane managing deployments.
+The implementation isn't magic. It sits between your Swarm and your apps: a control plane that watches your repos, builds images, manages persistent storage, wires up HTTPS and DNS, injects secrets, handles rollbacks. It's open-source, AGPL-licensed, built for real production use. The setup is straightforward: one or more machines running Swarm, Traefik already handling certs, NFS exporting storage if there is more than one node, and the control plane managing deployments.
 
-The self-host tutorial walks through it: bare machines, Swarm bootstrap, Traefik setup, then adding the deploy platform and shipping your first app. For most setups, it's an afternoon's work.
+The [self-host tutorial](https://github.com/hikmahtech/koyracloud/blob/main/docs/SELF-HOST-TUTORIAL.md) walks through it: bare machines, Swarm bootstrap, Traefik setup, then adding the deploy platform and shipping your first app. [Deploy a FastAPI + React app to your homelab](/blog/deploy-fastapi-react-homelab) covers the first app. For most setups, it's an afternoon's work.
 
 ## The Payoff
 
@@ -40,6 +40,6 @@ Your homelab becomes a deployment platform. New ideas don't stay in your head be
 
 The server stops being a status symbol and becomes a tool that actually pays its hosting costs, in convenience if nothing else.
 
-If that appeals to you, the full self-hosting setup is documented in the project repository. It's not a click-next installer—you're on your own hardware, after all—but it's straightforward, and the effort is front-loaded. The payoff compounds every time you ship something new.
+If that appeals to you, the full self-hosting setup is documented in the [project repository](https://github.com/hikmahtech/koyracloud). [Self-hosting a PaaS on your Docker Swarm](/blog/self-hosted-paas-docker-swarm) explains what the layer does. It's not a click-next installer—you're on your own hardware, after all—but it's straightforward, and the effort is front-loaded. The payoff compounds every time you ship something new.
 
 The homelab that finally earns its keep.

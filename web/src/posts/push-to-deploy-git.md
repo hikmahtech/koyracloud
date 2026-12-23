@@ -1,5 +1,3 @@
-## Push-to-Deploy, Without the CI Yak-Shave
-
 If you've ever wired up a deploy pipeline, you know the feeling. You open `.github/workflows/deploy.yml`, and suddenly you're knee-deep in YAML: SSH keys, registry credentials, curl requests, kubectl apply or docker-compose calls, waiting for a runner to finish, debugging why the secret didn't interpolate, adding retry logic, monitoring the logs somewhere else. It works—eventually—but the whole stack feels like overhead when what you actually want is "push my code, it builds, it runs."
 
 koyracloud takes that familiar pain and removes the boilerplate. Connect a GitHub repo, push a commit, and your app builds and deploys automatically. The pipeline is simple enough that it doesn't need a thousand lines of YAML to exist.
@@ -68,7 +66,7 @@ predeploy:
   - python manage.py collectstatic
 ```
 
-Run migrations every time a new container spins up, or every time you redeploy. No manual steps, no "oops I forgot to migrate the prod database."
+Run migrations every time a new container spins up, or every time you redeploy. [Deploy a FastAPI + React app to your homelab](/blog/deploy-fastapi-react-homelab) shows a full manifest with a `predeploy` step. No manual steps, no "oops I forgot to migrate the prod database."
 
 ## Live Logs and Rollback
 
@@ -92,4 +90,4 @@ What makes this model pleasant is mostly what it doesn't require. No GitHub Acti
 
 For teams who've outgrown managed platforms but don't have the headcount to run a full Kubernetes cluster, koyracloud's push-to-deploy fills a gap that's usually either "I'll do it manually" or "I'll wire up a complex CI pipeline." Neither is great.
 
-See the [self-host tutorial](https://github.com/hikmahtech/koyracloud/blob/main/docs/SELF-HOST-TUTORIAL.md) or explore the GitHub repo for details on setting up your own instance.
+See the [self-host tutorial](https://github.com/hikmahtech/koyracloud/blob/main/docs/SELF-HOST-TUTORIAL.md) to set up your own instance, or read on: [background workers and cron](/blog/background-workers-and-cron) run from the same push, and [each app is built into its own image](/blog/apps-into-images-not-nfs).

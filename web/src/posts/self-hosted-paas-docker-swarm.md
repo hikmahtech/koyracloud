@@ -12,13 +12,13 @@ A self-hosted PaaS inverts that: you own the cluster (maybe a couple of servers 
 
 ## Why Docker Swarm, not Kubernetes?
 
-Kubernetes is powerful. It's also 800 pages of concepts before you deploy your first pod. You need a cluster administrator, persistent-volume claims, ingress resources with three layers of indirection, and enough YAML to make a grown engineer cry. For most internal apps and smaller operations, it's overkill.
+Kubernetes is powerful, and it asks a lot. You run a control plane (an API server, etcd, a scheduler and a controller manager), then add a network plugin, an ingress controller and storage before the first app is reachable. For most internal apps and smaller operations, that is more than the job needs.
 
-Docker Swarm is boring. A cluster is just nodes and services. You describe what you want to run, Swarm schedules it, and it stays running. The mental model fits in a brain. You can understand the whole thing in a day. For a small team running a handful of apps, that simplicity is the feature.
+Docker Swarm is boring. It is built into Docker Engine, so there is nothing extra to install. A cluster is just nodes and services. You describe what you want to run, Swarm schedules it, and it stays running. If you already write Compose files, you know most of the format. For a small team running a handful of apps, that simplicity is the feature.
 
-Swarm also runs on commodity hardware — no special networking overlays, no 10GB of RAM just for the control plane. A three-node cluster (one manager, two workers) with standard Docker is genuinely cheap to operate.
+Swarm also runs on ordinary hardware. A three-node cluster with standard Docker is cheap to operate, and a single node works too.
 
-The tradeoff is scale and sophistication. Kubernetes can orchestrate thousands of nodes and handles things Swarm doesn't think about: rolling updates with canary deployments, complex networking policies, sophisticated scheduling constraints. If you're Netflix or Stripe, you need it. If you're a bootstrapped team or running internal tools, Swarm is plenty, and you'll spend your time shipping features instead of fighting the platform.
+The trade-off is reach. Kubernetes has autoscaling, network policies, a large ecosystem of Helm charts and operators, and a much faster release pace. Swarm has none of those, and these days it gets fixes more than features. If you need them, use Kubernetes. If you run internal tools or a handful of small apps, Swarm is plenty, and you will spend your time shipping features instead of running the platform.
 
 ## What you get over hand-rolling it
 
@@ -40,11 +40,11 @@ You can cobble this together with scripts and Traefik and a lot of patience. But
 
 ## What koyracloud does
 
-koyracloud is a self-hosted PaaS designed for Docker Swarm. You connect a GitHub repo with a small manifest (`.paas/app.yaml`), declare your runtime (Python, Node, static, or a custom Dockerfile), and configure a subdomain and a port. Push code, and it builds the image on local disk (layer-cached), pushes it to an internal registry, and deploys a Swarm service behind HTTPS.
+koyracloud is a self-hosted PaaS designed for Docker Swarm. You connect a GitHub repo with a small manifest (`.paas/app.yaml`), declare your runtime (Python, Node, Go, static, or your own Dockerfile), and configure a subdomain and a port. Push code, and it builds the image on local disk (layer-cached), pushes it to an internal registry, and deploys a Swarm service behind HTTPS.
 
-Persistence is NFS. Secrets are encrypted at rest and injected at runtime. HTTPS is automatic for platform subdomains (Traefik + Let's Encrypt) or Cloudflare-backed for custom domains. You get live logs during builds and deploys, deploy history, and one-click rollback.
+Persistent folders live on local volumes on a single node and on NFS on a multi-node swarm. Secrets are encrypted at rest and injected at runtime. HTTPS is automatic for platform subdomains (Traefik + Let's Encrypt) or Cloudflare-backed for [custom domains](/blog/custom-domains-automatic-https). You get live logs during builds and deploys, deploy history, and one-click rollback.
 
-Beyond simple web apps, it also handles background workers (always-on processes) and cron jobs (scheduled, run-to-completion tasks) from the same repository and image. Per-app Redis buses for inter-process communication. GitHub-based deployments — push-to-deploy on `git push` or gated behind a successful CI workflow.
+Beyond simple web apps, it also handles [background workers and cron jobs](/blog/background-workers-and-cron) from the same repository and image, with a Redis bus that is isolated per app. Deploys come from GitHub: [push-to-deploy](/blog/push-to-deploy-git) on `git push`, or only after a CI workflow passes.
 
 Single operator by design. No multi-tenant sandboxing. No autoscaling (you manage cluster capacity yourself). No preview environments per PR. No managed databases. It's honest about what it is: a thin, practical layer between you and your cluster for trusted code and internal apps.
 
@@ -54,4 +54,4 @@ If you're running five to fifty applications, maintaining a homelab or a couple 
 
 The honest pitch: you already have the hardware, you already understand Docker, you probably already have Swarm or are ready to learn it. This takes the friction out of the next piece: getting your code from GitHub to production without reinventing the wheel.
 
-The code is open at [github.com/hikmahtech/koyracloud](https://github.com/hikmahtech/koyracloud), and the [docs](/docs) walk through Docker Swarm setup if you're building from scratch.
+The code is open at [github.com/hikmahtech/koyracloud](https://github.com/hikmahtech/koyracloud), and the [self-host tutorial](https://github.com/hikmahtech/koyracloud/blob/main/docs/SELF-HOST-TUTORIAL.md) walks through Docker Swarm setup if you're building from scratch. The [docs](/docs) cover the manifest.

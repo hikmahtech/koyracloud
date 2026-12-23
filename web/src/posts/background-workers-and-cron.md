@@ -28,14 +28,14 @@ The dashboard shows worker status and lets you tail logs per-worker. Useful when
 
 ## Cron: Run-to-Completion Jobs
 
-Cron jobs are Swarm run-to-completion tasks, not perpetual services. They launch on a 5-field UTC schedule:
+Docker Swarm can run a job to completion, but it has no scheduler for one. koyracloud adds it. Cron jobs are Swarm run-to-completion jobs, not perpetual services. They launch on a 5-field UTC schedule:
 
 ```yaml
 cron:
   - name: nightly
     schedule: "0 2 * * *"
     command: python -m app.jobs.nightly
-  - name: hourly_sync
+  - name: hourly-sync
     schedule: "0 * * * *"
     command: python -m app.tasks.sync_upstream
 ```
@@ -77,7 +77,7 @@ workers:
     replicas: 1
 
 cron:
-  - name: stale_cleanup
+  - name: stale-cleanup
     schedule: "0 3 * * *"
     command: python -m app.jobs.delete_old_postings
 ```
@@ -94,4 +94,4 @@ The cron scheduler is local to the control plane. It doesn't store missed jobs o
 
 But for most apps, that's plenty. You get workers and cron without the separate deployment ceremony, the drift, the "wait, which version is the worker running again?"—all from one image, one manifest, one source of truth.
 
-Dig into the [docs](/docs) or check out the [koyracloud repo](https://github.com/hikmahtech/koyracloud) if you want to see the manifest schema or how the control plane manages it all.
+Dig into the [docs](/docs#background) or check out the [koyracloud repo](https://github.com/hikmahtech/koyracloud) if you want to see the manifest schema or how the control plane manages it all. Moving a Procfile over? [The self-hosted version of the Heroku workflow](/blog/self-hosted-heroku-alternative) maps `worker:` and Scheduler onto this manifest.

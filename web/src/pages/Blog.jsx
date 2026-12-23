@@ -7,7 +7,7 @@ import { useSeo } from "../seo.js";
 export default function Blog() {
   const POSTS = usePosts();
   useSeo({
-    title: "Blog — koyracloud",
+    title: "koyracloud blog: self-hosting apps on Docker Swarm",
     description:
       "Notes on self-hosting a PaaS on Docker Swarm: push-to-deploy, custom domains, background workers, and moving apps off Vercel and Heroku onto your own hardware.",
     canonical: "https://koyracloud.com/blog",
