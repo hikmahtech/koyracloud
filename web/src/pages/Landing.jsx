@@ -42,7 +42,7 @@ const GUIDES = [
   ["/blog/open-source-vercel-alternative", "An open-source Vercel alternative"],
   ["/blog/self-hosted-heroku-alternative", "A self-hosted Heroku alternative"],
   ["/blog/self-hosted-paas-docker-swarm", "Self-hosting a PaaS on Docker Swarm"],
-  ["/blog/you-dont-need-kubernetes", "You don't need Kubernetes"],
+  ["/blog/docker-swarm-vs-kubernetes-homelab", "Docker Swarm vs Kubernetes for a homelab"],
 ];
 
 const PRODUCTION = [

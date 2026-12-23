@@ -4,6 +4,9 @@
 // Optional per post: `updated` (YYYY-MM-DD, the day the text last changed; feeds
 // dateModified and the sitemap's lastmod) and `related` (slugs listed first under
 // "Related posts"; the newest other posts fill up to three).
+import swarmVsKubernetes from "./docker-swarm-vs-kubernetes-homelab.md?raw";
+import swarmVsK3s from "./docker-swarm-vs-k3s.md?raw";
+import swarmDead from "./is-docker-swarm-dead.md?raw";
 import buildingInPublic from "./building-koyracloud-in-public.md?raw";
 import deployFastapiReact from "./deploy-fastapi-react-homelab.md?raw";
 import noKubernetes from "./you-dont-need-kubernetes.md?raw";
@@ -19,11 +22,42 @@ import homelabPaas from "./homelab-paas.md?raw";
 
 export const POSTS = [
   {
+    slug: "docker-swarm-vs-kubernetes-homelab",
+    title: "Docker Swarm vs Kubernetes for a homelab",
+    description:
+      "For a homelab that runs your own apps on a few machines, Docker Swarm is the better default. What each one makes you install and maintain, and where Kubernetes wins.",
+    date: "2026-12-24",
+    tag: "Comparison",
+    related: ["docker-swarm-vs-k3s", "is-docker-swarm-dead", "you-dont-need-kubernetes"],
+    body: swarmVsKubernetes,
+  },
+  {
+    slug: "docker-swarm-vs-k3s",
+    title: "Docker Swarm vs k3s for a homelab",
+    description:
+      "k3s makes Kubernetes easy to install, but it is still Kubernetes. The same app on both, tested: what k3s bundles and needs, where it wins, and when Swarm is less work.",
+    date: "2026-12-24",
+    tag: "Comparison",
+    related: ["docker-swarm-vs-kubernetes-homelab", "is-docker-swarm-dead", "self-hosted-paas-docker-swarm"],
+    body: swarmVsK3s,
+  },
+  {
+    slug: "is-docker-swarm-dead",
+    title: "Is Docker Swarm dead? No, but read this before you build on it",
+    description:
+      "No. Swarm mode ships in every Docker Engine and still gets fixes; Classic Swarm is what died. The evidence, what Swarm no longer gets, and the risk for a homelab.",
+    date: "2026-12-24",
+    tag: "Guide",
+    related: ["docker-swarm-vs-kubernetes-homelab", "docker-swarm-vs-k3s", "you-dont-need-kubernetes"],
+    body: swarmDead,
+  },
+  {
     slug: "building-koyracloud-in-public",
     title: "I built my own Vercel in a month — here's the architecture",
     description:
       "Building a self-hosted PaaS solo: the two-half control-plane/pipeline architecture, the NFS design I got wrong first, and every feature I said no to on purpose.",
     date: "2026-06-30",
+    updated: "2026-12-24",
     tag: "Build log",
     body: buildingInPublic,
   },
@@ -46,7 +80,7 @@ export const POSTS = [
     date: "2026-06-26",
     updated: "2026-12-24",
     tag: "Opinion",
-    related: ["self-hosted-paas-docker-swarm", "homelab-paas", "deploy-fastapi-react-homelab"],
+    related: ["docker-swarm-vs-kubernetes-homelab", "is-docker-swarm-dead", "self-hosted-paas-docker-swarm"],
     body: noKubernetes,
   },
   {
@@ -68,7 +102,7 @@ export const POSTS = [
     date: "2026-06-24",
     updated: "2026-12-24",
     tag: "Guide",
-    related: ["you-dont-need-kubernetes", "push-to-deploy-git", "homelab-paas"],
+    related: ["docker-swarm-vs-kubernetes-homelab", "you-dont-need-kubernetes", "push-to-deploy-git"],
     body: selfHostedPaas,
   },
   {
@@ -143,7 +177,7 @@ export const POSTS = [
     date: "2026-06-03",
     updated: "2026-12-24",
     tag: "Essay",
-    related: ["deploy-fastapi-react-homelab", "you-dont-need-kubernetes", "self-hosted-paas-docker-swarm"],
+    related: ["deploy-fastapi-react-homelab", "docker-swarm-vs-kubernetes-homelab", "self-hosted-paas-docker-swarm"],
     body: homelabPaas,
   },
 ];

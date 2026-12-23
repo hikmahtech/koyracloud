@@ -20,6 +20,8 @@ Swarm also runs on ordinary hardware. A three-node cluster with standard Docker 
 
 The trade-off is reach. Kubernetes has autoscaling, network policies, a large ecosystem of Helm charts and operators, and a much faster release pace. Swarm has none of those, and these days it gets fixes more than features. If you need them, use Kubernetes. If you run internal tools or a handful of small apps, Swarm is plenty, and you will spend your time shipping features instead of running the platform.
 
+[Docker Swarm vs Kubernetes for a homelab](/blog/docker-swarm-vs-kubernetes-homelab) goes through the trade-off point by point, and [Is Docker Swarm dead?](/blog/is-docker-swarm-dead) looks at how well Swarm is maintained.
+
 ## What you get over hand-rolling it
 
 The gap between "I have Docker Swarm" and "I have a working deployment platform" is wider than you'd think. The things you're building yourself:
