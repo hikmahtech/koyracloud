@@ -5,38 +5,135 @@ on:
     branches: [main]
   pull_request:
 
+# Read-only token for every job; no job needs more.
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Runs on main each get
+# their own group, because GitHub also cancels a run that waits in a group, and
+# each main commit needs its own image tag.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   IMAGE: arshadansari27/koyracloud
 
+# Actions are pinned by commit SHA; Dependabot (.github/dependabot.yml) moves
+# the pins.
 jobs:
-  backend:
+  test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
-      - name: Control-plane tests
-        working-directory: control-plane
-        run: uv run --with-editable . --with pytest pytest -q
-
-  web:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - name: Build UI
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Web tests and build
         working-directory: web
-        run: npm ci && npm run build
+        run: npm ci && npm test && npm run build
+      # After the web build: the SPA tests skip when web/dist is missing.
+      # --locked and Python 3.12 match what the image installs.
+      - name: Control-plane tests
+        working-directory: control-plane
+        run: uv run --locked --python 3.12 --with pytest pytest -q
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Ruff
         working-directory: control-plane
         run: uvx ruff@0.15.16 check .
+
+  # Builds the control-plane image on every run (pull requests too), starts it
+  # and scans it. Nothing is pushed here and no registry login happens.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: control-plane/Dockerfile
+          load: true
+          tags: koyracloud:ci
+          provenance: false
+          # Same args as the push job on main, so that job is a cache hit.
+          # Empty on pull requests: they get no secret.
+          build-args: |
+            KOYRA_GA_MEASUREMENT_ID=${{ github.event_name == 'push' && secrets.KOYRA_GA_MEASUREMENT_ID || '' }}
+            PAYLOAD_URL=${{ github.event_name == 'push' && vars.PAYLOAD_URL || '' }}
+            APT_WEEK=${{ steps.week.outputs.week }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test
+        run: |
+          docker run -d --name cp -p 8000:8000 \
+            -e KOYRA_SESSION_SECRET="$(openssl rand -hex 32)" \
+            -v /var/run/docker.sock:/var/run/docker.sock koyracloud:ci
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors localhost:8000/api/health
+          curl -fsS localhost:8000/ | grep -q '<title>'
+          docker exec cp git ls-remote --heads https://github.com/${{ github.repository }} main
+          docker exec cp docker version
+          # App images are built with this CLI and no buildx plugin.
+          printf 'FROM scratch\nLABEL smoke=1\n' | docker exec -i cp docker build -q -
+      - name: Container logs
+        if: failure()
+        run: docker logs cp
+      # Fails a pull request when a HIGH or CRITICAL finding has a fix. Skipped
+      # on main so a new CVE cannot block a release; list accepted findings in
+      # .trivyignore.
+      - name: Vulnerability scan
+        if: github.event_name == 'pull_request'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: koyracloud:ci
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+
+  # The base image of generated app images. It is never pushed from CI (the
+  # instance registry is private to each install); this only proves it still
+  # builds and still ships the tools app builds rely on.
+  runtime-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: runtime-image
+          load: true
+          tags: koyracloud-runtime:ci
+          provenance: false
+          cache-from: type=gha,scope=runtime
+          cache-to: type=gha,mode=max,scope=runtime
+      - name: Smoke test
+        run: |
+          docker run --rm koyracloud-runtime:ci sh -c \
+            'python3 --version && pip --version && node --version && npm --version && corepack --version && git --version && curl --version && bash --version' >/dev/null
+          docker run -d --name static -p 8000:8000 -v "$PWD/web/public:/site:ro" \
+            koyracloud-runtime:ci python3 /koyra_static.py --dir /site --port 8000
+          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors -o /dev/null localhost:8000/robots.txt
 
   # Push only: the image tag is the only hand-off. homelab-gitops rolls
   # koyracloud_control-plane to main's tag from its own runner
@@ -44,33 +141,34 @@ jobs:
   # gets no self-hosted runner and no secret that reaches the swarm.
   build:
     name: Build & Push
-    needs: [backend, web, lint]
+    needs: [test, lint, image]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    outputs:
-      short_sha: ${{ steps.vars.outputs.short_sha }}
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - id: vars
-        run: echo "short_sha=${GITHUB_SHA::7}" >> $GITHUB_OUTPUT
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/setup-buildx-action@v4
-
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=latest
             type=sha,prefix=
 
-      - uses: docker/build-push-action@v7
+      - id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      # The layers come from the cache the image job just wrote.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: control-plane/Dockerfile
@@ -78,9 +176,12 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # Bakes the GA4 gtag into index.html at build time. Unset secret =>
-          # empty => no analytics tag (the self-host-friendly default).
+          # empty => no analytics tag (the self-host-friendly default). Build
+          # args are published in the image's provenance: never pass a real
+          # secret here.
           build-args: |
             KOYRA_GA_MEASUREMENT_ID=${{ secrets.KOYRA_GA_MEASUREMENT_ID }}
             PAYLOAD_URL=${{ vars.PAYLOAD_URL }}
+            APT_WEEK=${{ steps.week.outputs.week }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          sbom: true

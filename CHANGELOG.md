@@ -13,6 +13,18 @@ track functional changes by theme rather than tagged semver releases. Newest fir
   start, and the deploy waits longer for more copies, as they are replaced one at a time. A pinned
   app refuses more than one copy: it keeps its data on one node.
 
+### Changed
+
+- **Smaller, safer control-plane image** — Python packages come from `uv.lock`, the versions CI
+  tests. Base images are pinned by digest and the docker CLI is 29.10.2 (was 27.5.1). `curl` and
+  `pip` are no longer in the image. A scan on 2026-12-23 found no known vulnerability with a fix
+  (was 1 critical, 29 high).
+- **CI tests the image before it ships** — each pull request builds, starts and scans it, builds the
+  runtime image, and runs the web tests and the 8 UI-serving tests that were always skipped. Actions
+  are pinned by commit, and Dependabot proposes updates each week.
+- **`.dockerignore` lists what goes in** — `deploy/koyracloud.env` and local `.env` files stay out of
+  the build context.
+
 ### Fixed
 
 - **Restarts no longer push out older backups** — koyracloud made a backup at every start and kept
