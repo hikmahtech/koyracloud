@@ -10,6 +10,7 @@ import {
   getBackground, getWorkerLogs, getCronRuns, getCronRunLog, runCronNow,
 } from "../api";
 import { StatusBadge } from "./AppsList";
+import { errorText, MutError, LoadError } from "../components/Errors.jsx";
 
 const TABS = ["deploys", "background", "analytics", "logs", "domains", "env", "secrets", "settings"];
 
@@ -19,14 +20,15 @@ export default function AppDetail() {
   const [tab, setTab] = useState("deploys");
   const [liveId, setLiveId] = useState(null);
 
-  const { data: app } = useQuery({ queryKey: ["app", id], queryFn: () => getApp(id) });
+  const appQ = useQuery({ queryKey: ["app", id], queryFn: () => getApp(id) });
+  const app = appQ.data;
   const { data: status } = useQuery({
     queryKey: ["status", id], queryFn: () => getStatus(id), refetchInterval: 30000,
   });
   const { data: uptime } = useQuery({
     queryKey: ["uptime", id], queryFn: () => getUptime(id), refetchInterval: 60000,
   });
-  const { data: deploys = [] } = useQuery({
+  const deploysQ = useQuery({
     queryKey: ["deploys", id], queryFn: () => listDeploys(id),
     refetchInterval: liveId ? 2000 : false,
   });
@@ -40,7 +42,9 @@ export default function AppDetail() {
     onSuccess: (d) => { setLiveId(d.id); qc.invalidateQueries({ queryKey: ["deploys", id] }); },
   });
 
-  if (!app) return <p className="mono text-[var(--color-muted)]">loading…</p>;
+  if (!app) return appQ.isError
+    ? <LoadError query={appQ} what="this app" />
+    : <p className="mono text-[var(--color-muted)]">loading…</p>;
   const url = app.primary_host ? `https://${app.primary_host}` : null;
 
   return (
@@ -63,9 +67,13 @@ export default function AppDetail() {
             <span className="mono text-xs text-[var(--color-muted)]">{app.branch}</span>
           </div>
         </div>
-        <button onClick={() => deployMut.mutate()} disabled={deployMut.isPending} className="btn btn-primary">
-          {deployMut.isPending ? "Triggering…" : "Deploy"}
-        </button>
+        <div className="text-right">
+          <button onClick={() => deployMut.mutate()} disabled={deployMut.isPending} className="btn btn-primary">
+            {deployMut.isPending ? "Triggering…" : "Deploy"}
+          </button>
+          <MutError mut={deployMut} fallback="Deploy did not start" className="text-xs mt-2" />
+          <MutError mut={rollbackMut} fallback="Redeploy did not start" className="text-xs mt-2" />
+        </div>
       </div>
 
       {liveId && <LiveLogs deployId={liveId} onDone={() => {
@@ -82,7 +90,10 @@ export default function AppDetail() {
         ))}
       </div>
 
-      {tab === "deploys" && <DeployHistory deploys={deploys} onRollback={(d) => rollbackMut.mutate(d)} />}
+      {tab === "deploys" && (deploysQ.isSuccess
+        ? <DeployHistory deploys={deploysQ.data} onRollback={(d) => rollbackMut.mutate(d)} />
+        : deploysQ.isError ? <LoadError query={deploysQ} what="deploys" />
+        : <p className="mono text-[var(--color-muted)]">loading…</p>)}
       {tab === "background" && <BackgroundTab id={id} />}
       {tab === "analytics" && <AnalyticsTab id={id} />}
       {tab === "logs" && <RuntimeLogs id={id} />}
@@ -124,12 +135,15 @@ function UptimePill({ uptime }) {
 
 function AnalyticsTab({ id }) {
   const qc = useQueryClient();
-  const { data } = useQuery({ queryKey: ["analytics", id], queryFn: () => getAnalytics(id, 7) });
+  const q = useQuery({ queryKey: ["analytics", id], queryFn: () => getAnalytics(id, 7) });
+  const { data } = q;
   const toggle = useMutation({
     mutationFn: (enabled) => setAnalytics(id, enabled),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["analytics", id] }),
   });
-  if (!data) return <p className="mono text-[var(--color-muted)]">loading…</p>;
+  if (!data) return q.isError
+    ? <LoadError query={q} what="analytics" />
+    : <p className="mono text-[var(--color-muted)]">loading…</p>;
   const max = Math.max(1, ...data.series.map((d) => d.views));
   return (
     <div className="space-y-6 max-w-3xl">
@@ -168,6 +182,7 @@ function AnalyticsTab({ id }) {
             <span className="text-[var(--color-muted)]">{data.enabled ? "enabled" : "disabled"}</span>
           </label>
         </div>
+        <MutError mut={toggle} fallback="Could not change tracking" />
         <p className="text-xs text-[var(--color-muted)]">
           Cookieless, first-party analytics. <b className="text-[var(--color-fg)]">Static sites</b> get
           the beacon auto-injected. <b className="text-[var(--color-fg)]">Dynamic apps</b>: paste this once:
@@ -207,12 +222,13 @@ function TopList({ title, rows, keyName }) {
 }
 
 function RuntimeLogs({ id }) {
-  const { data, isFetching, dataUpdatedAt, refetch } = useQuery({
+  const q = useQuery({
     queryKey: ["runtime-logs", id],
     queryFn: () => getRuntimeLogs(id, 400),
     refetchInterval: 30 * 1000,   // auto-refresh every 30s
   });
   const box = useRef(null);
+  const { data, isFetching, dataUpdatedAt, refetch } = q;
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [data]);
   const updated = dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : "—";
   return (
@@ -227,33 +243,54 @@ function RuntimeLogs({ id }) {
         </button>
       </div>
       <pre ref={box} className="mono text-[12px] leading-relaxed p-4 h-[28rem] overflow-auto codeblock m-0">
-        {data?.logs || "loading…"}
+        {logText(q, "logs")}
       </pre>
     </div>
   );
 }
 
-function LiveLogs({ deployId, onDone }) {
+// What a log pane shows. An empty log is a result, not "loading" (#103), and a
+// failed read says so instead of showing the last good text as current.
+function logText(q, field) {
+  if (q.isError) return `could not load the log: ${errorText(q.error)}`;
+  if (!q.data) return "loading…";
+  return q.data[field] || "(no output)";
+}
+
+export function LiveLogs({ deployId, onDone }) {
   const [lines, setLines] = useState([]);
   const [done, setDone] = useState(null);
+  const [conn, setConn] = useState("connecting");   // connecting | open | retrying | closed
+  const [attempt, setAttempt] = useState(0);
   const box = useRef(null);
   useEffect(() => {
-    setLines([]); setDone(null);
+    setLines([]); setDone(null); setConn("connecting");
     const es = new EventSource(`/api/deploys/${deployId}/logs`);
+    // Every connection replays the log from its start, so a reconnect starts clean.
+    es.onopen = () => { setLines([]); setConn("open"); };
     es.onmessage = (e) => setLines((ls) => [...ls, e.data]);
     es.addEventListener("done", (e) => { setDone(e.data); es.close(); onDone?.(); });
-    es.onerror = () => es.close();
+    // Do not close here: EventSource reconnects by itself. It gives up (CLOSED)
+    // only when the server refuses the stream, e.g. signed out or deploy deleted.
+    es.onerror = () => setConn(es.readyState === EventSource.CLOSED ? "closed" : "retrying");
     return () => es.close();
-  }, [deployId]);
+  }, [deployId, attempt]);
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [lines]);
   return (
     <div className="card overflow-hidden mb-7">
-      <div className="px-4 py-2.5 border-b border-[var(--color-line)] flex items-center justify-between">
+      <div className="px-4 py-2.5 border-b border-[var(--color-line)] flex items-center justify-between gap-3 flex-wrap">
         <span className="mono text-xs text-[var(--color-muted)]">deploy #{deployId} · times UTC</span>
-        {done && <StatusBadge status={done} />}
+        {done ? <StatusBadge status={done} />
+          : conn === "retrying" ? <span role="status" className="mono text-xs" style={{ color: "#febc2e" }}>connection lost · reconnecting…</span>
+          : conn === "closed" ? (
+            <span role="alert" className="mono text-xs text-[var(--color-danger)]">
+              log stream closed · this log may be incomplete ·{" "}
+              <button onClick={() => setAttempt((n) => n + 1)} className="text-acid hover:underline linkbtn mono text-xs">reconnect</button>
+            </span>
+          ) : null}
       </div>
       <pre ref={box} className="mono text-[12px] leading-relaxed p-4 h-64 overflow-auto codeblock m-0">
-        {lines.join("\n") || "waiting for logs…"}
+        {lines.join("\n") || (done ? "(no output)" : "waiting for logs…")}
       </pre>
     </div>
   );
@@ -321,10 +358,13 @@ function RunBadge({ status }) {
 }
 
 function BackgroundTab({ id }) {
-  const { data, isLoading } = useQuery({
+  const q = useQuery({
     queryKey: ["background", id], queryFn: () => getBackground(id), refetchInterval: 15000,
   });
-  if (isLoading || !data) return <p className="mono text-[var(--color-muted)]">loading…</p>;
+  const { data } = q;
+  if (!data) return q.isError
+    ? <LoadError query={q} what="background services" />
+    : <p className="mono text-[var(--color-muted)]">loading…</p>;
   const { redis, workers, cron } = data;
   const empty = !redis.enabled && workers.length === 0 && cron.length === 0;
   return (
@@ -402,15 +442,15 @@ function WorkerRow({ id, w }) {
 }
 
 function WorkerLogs({ id, worker }) {
-  const { data } = useQuery({
+  const q = useQuery({
     queryKey: ["worker-logs", id, worker], queryFn: () => getWorkerLogs(id, worker, 300),
     refetchInterval: 60000,
   });
   const box = useRef(null);
-  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [data]);
+  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [q.data]);
   return (
     <pre ref={box} className="mono text-[11px] leading-relaxed p-3 h-56 overflow-auto codeblock bg-[var(--color-ink)] border border-[var(--color-line)] rounded m-0 mt-3">
-      {data?.logs || "loading…"}
+      {logText(q, "logs")}
     </pre>
   );
 }
@@ -445,17 +485,22 @@ function CronRow({ id, job }) {
         </div>
       </div>
       <div className="mono text-[11px] text-[var(--color-muted)] mt-1.5 truncate">$ {job.command}</div>
+      <MutError mut={run} fallback="Run did not start" className="text-xs mt-1.5" />
       {open && <CronRuns id={id} jobId={job.id} />}
     </div>
   );
 }
 
 function CronRuns({ id, jobId }) {
-  const { data: runs = [] } = useQuery({
+  const q = useQuery({
     queryKey: ["cron-runs", id, jobId], queryFn: () => getCronRuns(id, jobId, 20),
     refetchInterval: 5000,
   });
   const [openRun, setOpenRun] = useState(null);
+  if (!q.data) return q.isError
+    ? <div className="mt-3"><LoadError query={q} what="runs" /></div>
+    : <p className="mono text-[11px] text-[var(--color-muted)] mt-3">loading…</p>;
+  const runs = q.data;
   if (runs.length === 0) return <p className="mono text-[11px] text-[var(--color-muted)] mt-3">No runs yet.</p>;
   return (
     <div className="mt-3 space-y-1">
@@ -477,20 +522,21 @@ function CronRuns({ id, jobId }) {
   );
 }
 
-function CronRunLog({ id, jobId, runId }) {
-  const { data } = useQuery({
+export function CronRunLog({ id, jobId, runId }) {
+  const q = useQuery({
     queryKey: ["cron-run-log", id, jobId, runId], queryFn: () => getCronRunLog(id, jobId, runId),
   });
   return (
     <pre className="mono text-[11px] leading-relaxed p-3 max-h-72 overflow-auto codeblock bg-[var(--color-ink)] border border-[var(--color-line)] rounded m-0 mb-2">
-      {data?.log || "loading…"}
+      {logText(q, "log")}
     </pre>
   );
 }
 
 function DomainsTab({ id }) {
   const qc = useQueryClient();
-  const { data: domains = [] } = useQuery({ queryKey: ["domains", id], queryFn: () => listDomains(id) });
+  const q = useQuery({ queryKey: ["domains", id], queryFn: () => listDomains(id) });
+  const domains = q.data || [];
   const { data: config } = useQuery({ queryKey: ["config"], queryFn: getConfig });
   const ip = config?.public_ip || "your server's IP";
   const [host, setHost] = useState("");
@@ -537,13 +583,18 @@ function DomainsTab({ id }) {
             )}
           </div>
         ))}
-        {domains.length === 0 && <div className="px-4 py-3 mono text-sm text-[var(--color-muted)]">No domains.</div>}
+        {q.isSuccess && domains.length === 0 && <div className="px-4 py-3 mono text-sm text-[var(--color-muted)]">No domains.</div>}
+        {q.isLoading && <div className="px-4 py-3 mono text-sm text-[var(--color-muted)]">loading…</div>}
       </div>
+      {q.isError && <LoadError query={q} what="domains" />}
+      <MutError mut={primMut} fallback="Could not set the primary domain" />
+      <MutError mut={delMut} fallback="Could not remove the domain" />
+      <MutError mut={verMut} fallback="Could not verify the domain" />
       <form onSubmit={(e) => { e.preventDefault(); addMut.mutate(); }} className="flex gap-2">
         <input aria-label="Custom domain" value={host} onChange={(e) => setHost(e.target.value)} placeholder="app.example.com" className="input mono" />
         <button disabled={!host || addMut.isPending} className="btn btn-primary shrink-0">Add</button>
       </form>
-      {addMut.isError && <p className="text-[var(--color-danger)] text-sm">{addMut.error?.response?.data?.detail || "Failed"}</p>}
+      <MutError mut={addMut} fallback="Could not add the domain" className="text-sm" />
     </div>
   );
 }
@@ -589,19 +640,34 @@ function DnsDot({ ok }) {
   return <span className="dot shrink-0" title={title} style={{ background: c, boxShadow: `0 0 8px ${c}66` }} />;
 }
 
-function EnvEditor({ id }) {
+export function EnvEditor({ id }) {
   const qc = useQueryClient();
-  const { data: vars = [] } = useQuery({ queryKey: ["env", id], queryFn: () => getEnv(id) });
+  const q = useQuery({ queryKey: ["env", id], queryFn: () => getEnv(id) });
   const [rows, setRows] = useState(null);
-  const list = rows ?? vars;
+  const list = rows ?? q.data ?? [];
   const mut = useMutation({
     mutationFn: () => putEnv(id, list.filter((r) => r.key)),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["env", id] }); setRows(null); },
   });
   const upd = (i, k, v) => setRows(list.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  const intro = <p className="text-sm text-[var(--color-muted)]">Non-secret environment variables. Redeploy to apply.</p>;
+  // Save replaces the whole list on the server. So the editor exists only on
+  // top of a read that succeeded: a failed or unfinished read must never look
+  // like "no variables", or the next Save deletes them all (#92).
+  if (!q.isSuccess) return (
+    <div className="max-w-2xl space-y-3">
+      {intro}
+      {q.isError
+        ? <>
+            <LoadError query={q} what="the environment variables" />
+            <p className="text-xs text-[var(--color-muted)]">Your variables are unchanged. Editing is off until they load.</p>
+          </>
+        : <p className="mono text-sm text-[var(--color-muted)]">loading…</p>}
+    </div>
+  );
   return (
     <div className="max-w-2xl space-y-3">
-      <p className="text-sm text-[var(--color-muted)]">Non-secret environment variables. Redeploy to apply.</p>
+      {intro}
       {list.map((r, i) => (
         <div key={i} className="flex gap-2">
           <input aria-label="Variable name" className="input mono" value={r.key} placeholder="KEY" onChange={(e) => upd(i, "key", e.target.value)} />
@@ -610,15 +676,17 @@ function EnvEditor({ id }) {
       ))}
       <div className="flex gap-3 items-center">
         <button onClick={() => setRows([...list, { key: "", value: "" }])} className="text-acid text-sm linkbtn">+ add variable</button>
-        <button onClick={() => mut.mutate()} className="btn btn-primary text-sm">{mut.isPending ? "Saving…" : "Save env"}</button>
+        <button onClick={() => mut.mutate()} disabled={mut.isPending} className="btn btn-primary text-sm">{mut.isPending ? "Saving…" : "Save env"}</button>
       </div>
+      <MutError mut={mut} fallback="Env was not saved" className="text-sm" />
     </div>
   );
 }
 
 function SecretsEditor({ id }) {
   const qc = useQueryClient();
-  const { data: keys = [] } = useQuery({ queryKey: ["secrets", id], queryFn: () => listSecretKeys(id) });
+  const q = useQuery({ queryKey: ["secrets", id], queryFn: () => listSecretKeys(id) });
+  const keys = q.data || [];
   const [k, setK] = useState(""); const [v, setV] = useState("");
   const addMut = useMutation({ mutationFn: () => putSecret(id, k, v), onSuccess: () => { qc.invalidateQueries({ queryKey: ["secrets", id] }); setK(""); setV(""); } });
   const delMut = useMutation({ mutationFn: (key) => deleteSecret(id, key), onSuccess: () => qc.invalidateQueries({ queryKey: ["secrets", id] }) });
@@ -632,20 +700,25 @@ function SecretsEditor({ id }) {
             <button onClick={() => delMut.mutate(key)} className="text-xs text-[var(--color-danger)] hover:underline linkbtn">delete</button>
           </div>
         ))}
-        {keys.length === 0 && <div className="px-4 py-3 mono text-sm text-[var(--color-muted)]">No secrets.</div>}
+        {q.isSuccess && keys.length === 0 && <div className="px-4 py-3 mono text-sm text-[var(--color-muted)]">No secrets.</div>}
+        {q.isLoading && <div className="px-4 py-3 mono text-sm text-[var(--color-muted)]">loading…</div>}
       </div>
+      {q.isError && <LoadError query={q} what="secrets" />}
+      <MutError mut={delMut} fallback="Could not delete the secret" />
       <form onSubmit={(e) => { e.preventDefault(); addMut.mutate(); }} className="flex gap-2">
         <input aria-label="Secret name" className="input mono" value={k} placeholder="SECRET_KEY" onChange={(e) => setK(e.target.value)} />
         <input aria-label="Secret value" className="input mono" type="password" value={v} placeholder="value" onChange={(e) => setV(e.target.value)} />
-        <button disabled={!k || !v} className="btn btn-primary shrink-0">Set</button>
+        <button disabled={!k || !v || addMut.isPending} className="btn btn-primary shrink-0">Set</button>
       </form>
+      <MutError mut={addMut} fallback="Secret was not saved" className="text-sm" />
     </div>
   );
 }
 
 function NotifyCard({ id }) {
   const qc = useQueryClient();
-  const { data } = useQuery({ queryKey: ["notify", id], queryFn: () => getNotify(id) });
+  const q = useQuery({ queryKey: ["notify", id], queryFn: () => getNotify(id) });
+  const { data } = q;
   const [email, setEmail] = useState(null);
   const val = email ?? data?.notify_email ?? "";
   const save = useMutation({
@@ -661,13 +734,16 @@ function NotifyCard({ id }) {
           <span className="text-[#febc2e]"> Sending isn't configured on this instance yet (no Resend key).</span>
         )}
       </p>
-      <div className="flex gap-2">
+      {q.isError && <LoadError query={q} what="the alert address" />}
+      {/* A real form, so the browser checks the address before the server does. */}
+      <form onSubmit={(e) => { e.preventDefault(); save.mutate(); }} className="flex gap-2">
         <input aria-label="Email address" className="input mono" type="email" placeholder="you@example.com" value={val}
                onChange={(e) => setEmail(e.target.value)} />
-        <button onClick={() => save.mutate()} className="btn btn-primary text-sm shrink-0">
+        <button disabled={!data || save.isPending} className="btn btn-primary text-sm shrink-0">
           {save.isPending ? "Saving…" : "Save"}
         </button>
-      </div>
+      </form>
+      <MutError mut={save} fallback="Alert address was not saved" />
       {data?.owner_login && <p className="mono text-[11px] text-[var(--color-muted)]">owner: @{data.owner_login}</p>}
     </div>
   );
@@ -675,13 +751,12 @@ function NotifyCard({ id }) {
 
 function MembersCard({ id }) {
   const qc = useQueryClient();
-  const { data } = useQuery({ queryKey: ["members", id], queryFn: () => listMembers(id) });
+  const q = useQuery({ queryKey: ["members", id], queryFn: () => listMembers(id) });
+  const { data } = q;
   const [login, setLogin] = useState("");
   const refresh = () => qc.invalidateQueries({ queryKey: ["members", id] });
   const add = useMutation({ mutationFn: () => addMember(id, login), onSuccess: () => { setLogin(""); refresh(); } });
   const remove = useMutation({ mutationFn: (m) => removeMember(id, m), onSuccess: refresh });
-  const detail = add.error?.response?.data?.detail || remove.error?.response?.data?.detail;
-  const err = detail ? (typeof detail === "string" ? detail : "Invalid GitHub login") : null;
   return (
     <div className="card p-6 space-y-3">
       <div className="text-sm font-medium">Members</div>
@@ -690,6 +765,7 @@ function MembersCard({ id }) {
         Only the owner{data?.owner_login ? <> (<span className="mono">@{data.owner_login}</span>)</> : null} and
         admins can delete it or change members. Members still need to be on this instance’s allow-list to sign in.
       </p>
+      {q.isError && <LoadError query={q} what="members" />}
       <ul className="space-y-1">
         {(data?.members || []).map((m) => (
           <li key={m} className="flex items-center justify-between mono text-xs">
@@ -706,7 +782,8 @@ function MembersCard({ id }) {
         <input aria-label="GitHub login" className="input mono" placeholder="github-login" value={login} onChange={(e) => setLogin(e.target.value)} />
         <button className="btn btn-primary text-sm shrink-0" disabled={add.isPending}>{add.isPending ? "Adding…" : "Add"}</button>
       </form>
-      {err && <p className="text-[var(--color-danger)] text-xs">{err}</p>}
+      <MutError mut={add} fallback="Member was not added" />
+      <MutError mut={remove} fallback="Member was not removed" />
     </div>
   );
 }
@@ -720,10 +797,6 @@ function SettingsTab({ id, app }) {
   const [pinned, setPinned] = useState(app.pinned);
   const save = useMutation({ mutationFn: () => updateApp(id, { repo_url: repoUrl.trim(), branch, auto_deploy: auto, pinned }), onSuccess: () => qc.invalidateQueries({ queryKey: ["app", id] }) });
   const del = useMutation({ mutationFn: () => deleteApp(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ["apps"] }); nav("/"); } });
-  const saveDetail = save.error?.response?.data?.detail;
-  const saveErr = save.error
-    ? (typeof saveDetail === "string" ? saveDetail : "Couldn’t save — check the repository URL and branch.")
-    : null;
   const repoChanged = repoUrl.trim() !== app.repo_url;
   return (
     <div className="max-w-2xl space-y-6">
@@ -783,8 +856,8 @@ function SettingsTab({ id, app }) {
           For stateful apps: keeps every container on the one node it runs on, so
           node-local data isn’t orphaned by a reschedule.
         </p>
-        <button onClick={() => save.mutate()} className="btn btn-primary text-sm">{save.isPending ? "Saving…" : "Save"}</button>
-        {saveErr && <p className="text-[var(--color-danger)] text-xs">{saveErr}</p>}
+        <button onClick={() => save.mutate()} disabled={save.isPending} className="btn btn-primary text-sm">{save.isPending ? "Saving…" : "Save"}</button>
+        <MutError mut={save} fallback="Settings were not saved" />
       </div>
 
       <div className="card p-6 space-y-2">
@@ -840,6 +913,7 @@ function SettingsTab({ id, app }) {
         <button onClick={() => { if (confirm(`Delete ${app.name}? This cannot be undone.`)) del.mutate(); }} className="btn btn-danger text-sm">
           {del.isPending ? "Deleting…" : "Delete app"}
         </button>
+        <MutError mut={del} fallback="App was not deleted" className="text-xs mt-3" />
       </div>
     </div>
   );

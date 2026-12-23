@@ -41,6 +41,7 @@ import re as _re
 WEB_DIST = Path(os.environ.get(
     "KOYRA_WEB_DIST", str(Path(__file__).resolve().parents[2] / "web" / "dist")))
 TERMINAL = {"live", "failed", "rolled_back", "superseded"}
+SSE_KEEPALIVE_SECONDS = 15.0   # idle time before the deploy log stream sends a comment
 # A label nobody creates, so ``<probe>.<zone>`` resolves through the zone's
 # wildcard record: the edge IPs every proxied host in that zone shares.
 _WILDCARD_PROBE = "koyra-wildcard-probe"
@@ -1245,6 +1246,7 @@ def create_app(
 
         def gen():
             sent = 0
+            last = time.monotonic()
             while True:
                 with db.session() as s:
                     d = s.get(Deploy, deploy_id)
@@ -1255,9 +1257,15 @@ def create_app(
                     for line in log[sent:].splitlines():
                         yield f"data: {line}\n\n"
                     sent = len(log)
+                    last = time.monotonic()
                 if status in TERMINAL:
                     yield f"event: done\ndata: {status}\n\n"
                     return
+                # A quiet step (pip install, the converge wait) sends nothing,
+                # and a proxy drops an idle stream. An SSE comment keeps it open.
+                if time.monotonic() - last >= SSE_KEEPALIVE_SECONDS:
+                    yield ": keepalive\n\n"
+                    last = time.monotonic()
                 time.sleep(0.5)
         return StreamingResponse(gen(), media_type="text/event-stream")
 

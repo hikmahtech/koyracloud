@@ -981,3 +981,30 @@ def test_waitlist_list_is_admin_only(scoped):
     member = scoped["as_user"]("member")
     # a member may sign in but must not read the waitlist
     assert member.get("/api/waitlist").status_code == 403
+
+
+def test_deploy_log_stream_sends_keepalive_while_quiet(client, env, monkeypatch):
+    """#103: a build step that prints nothing must not leave the SSE stream
+    idle, or a proxy drops it. The stream sends a comment frame meanwhile."""
+    import threading
+
+    from koyracloud import app as app_module
+    from koyracloud.models import Deploy
+    monkeypatch.setattr(app_module, "SSE_KEEPALIVE_SECONDS", 0)
+    aid = client.post("/api/apps", json={"name": "ka",
+                      "repo_url": "https://github.com/o/r"}).json()["id"]
+    with env["db"].session() as s:
+        d = Deploy(app_id=aid, ref="main", status="building", log="12:00:00 cloning\n")
+        s.add(d)
+        s.commit()
+        did = d.id
+
+    def finish():
+        with env["db"].session() as s:
+            s.get(Deploy, did).status = "live"
+            s.commit()
+    threading.Timer(0.8, finish).start()   # the stream ends once the deploy does
+    body = client.get(f"/api/deploys/{did}/logs").text
+    assert "data: 12:00:00 cloning\n\n" in body
+    assert ": keepalive\n\n" in body
+    assert body.endswith("event: done\ndata: live\n\n")

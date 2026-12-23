@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { listApps, getAppsStatus } from "../api";
+import { LoadError } from "../components/Errors.jsx";
 
 const STATUS = {
   live: ["var(--color-acid)", "live"],
@@ -46,7 +47,8 @@ export function RunningDot({ st }) {
 }
 
 export default function AppsList() {
-  const { data: apps = [], isLoading } = useQuery({ queryKey: ["apps"], queryFn: listApps });
+  const appsQ = useQuery({ queryKey: ["apps"], queryFn: listApps });
+  const { data: apps = [], isLoading } = appsQ;
   const { data: status = {} } = useQuery({
     queryKey: ["apps-status"], queryFn: getAppsStatus, refetchInterval: 30000,
   });
@@ -63,7 +65,7 @@ export default function AppsList() {
         <Link to="/apps/new" className="btn btn-ghost">+ New App</Link>
       </div>
 
-      {apps.length === 0 ? (
+      {appsQ.isError ? <LoadError query={appsQ} what="your apps" /> : apps.length === 0 ? (
         <div className="card p-16 text-center">
           <p className="text-[var(--color-muted)] mb-5">No apps yet. Connect a repo with a <span className="mono text-acid">.paas/app.yaml</span>.</p>
           <Link to="/apps/new" className="btn btn-primary">Connect your first repo →</Link>
