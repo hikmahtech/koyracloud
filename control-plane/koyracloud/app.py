@@ -33,7 +33,7 @@ from koyracloud.models import (AllowedUser, ApiToken, App, AppAnalytics, AppMemb
 from koyracloud.schemas import (AllowedUserIn, ApiTokenIn, AppCreate, AppOut, AppUpdate,
                                 DeployOut, DeployTrigger, DnsRecord, DomainIn,
                                 DomainOut, EnvVarIn, RollbackRequest, SecretIn,
-                                WaitlistIn)
+                                WaitlistIn, utc_iso)
 from koyracloud.stack_render import auto_subdomain, worker_service_name
 
 import re as _re
@@ -556,11 +556,9 @@ def create_app(
 
     # ----- service tokens (admin-managed; the token is shown once) ---------
     def _token_out(t: ApiToken) -> dict:
-        def iso(v):
-            return v.isoformat() if v else None
         return {"id": t.id, "name": t.name, "created_by": t.created_by,
-                "created_at": iso(t.created_at), "last_used_at": iso(t.last_used_at),
-                "revoked_at": iso(t.revoked_at)}
+                "created_at": utc_iso(t.created_at), "last_used_at": utc_iso(t.last_used_at),
+                "revoked_at": utc_iso(t.revoked_at)}
 
     @app.get("/api/tokens")
     def list_tokens(login: str = HumanAdminAuth):
@@ -629,7 +627,7 @@ def create_app(
             rows = s.query(Waitlist).order_by(Waitlist.id.desc()).all()
         return {"count": len(rows),
                 "signups": [{"email": w.email, "site_count": w.site_count,
-                             "created_at": w.created_at.isoformat()} for w in rows]}
+                             "created_at": utc_iso(w.created_at)} for w in rows]}
 
     # ----- apps -----------------------------------------------------------
     def _app_out(obj: App) -> AppOut:
@@ -1166,7 +1164,8 @@ def create_app(
                 cron.append({
                     "id": j.id, "name": j.name, "schedule": j.schedule,
                     "command": j.command, "enabled": j.enabled,
-                    "last_run_at": j.last_run_at.isoformat() if j.last_run_at else None,
+                    "last_run_at": utc_iso(j.last_run_at),
+                    "next_run_at": utc_iso(scheduler.next_run(j)),
                     "last_status": last.status if last else None,
                 })
         return {"redis": {"enabled": redis_on, "prefix": name},
@@ -1188,8 +1187,8 @@ def create_app(
                     .order_by(CronRun.id.desc()).limit(min(max(limit, 1), 100)).all())
             return [{
                 "id": r.id, "status": r.status, "exit_code": r.exit_code,
-                "started_at": r.started_at.isoformat() if r.started_at else None,
-                "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+                "started_at": utc_iso(r.started_at),
+                "finished_at": utc_iso(r.finished_at),
             } for r in runs]
 
     @app.get("/api/apps/{app_id}/cron/{job_id}/runs/{run_id}/log")

@@ -33,6 +33,20 @@ def _as_utc(d: dt.datetime) -> dt.datetime:
     return d.replace(tzinfo=dt.timezone.utc) if d.tzinfo is None else d.astimezone(dt.timezone.utc)
 
 
+def next_run(job: CronJob) -> dt.datetime | None:
+    """When the scheduler will next launch ``job`` (UTC), by the rule
+    ``due_jobs`` uses: the first fire after its last run, or after its creation
+    if it never ran. A time in the past means "at the next tick". None for a
+    disabled job or a schedule croniter rejects."""
+    if not job.enabled:
+        return None
+    try:
+        return _as_utc(croniter(job.schedule, _as_utc(job.last_run_at or job.created_at))
+                       .get_next(dt.datetime))
+    except Exception:  # noqa: BLE001: same as due_jobs, a bad schedule never fires
+        return None
+
+
 def due_jobs(db: Database, now: dt.datetime | None = None) -> list[int]:
     """IDs of enabled cron jobs whose next fire (after the last run, or creation
     if never run) is at/before ``now`` — excluding jobs whose previous run is

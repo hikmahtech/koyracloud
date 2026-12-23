@@ -69,7 +69,7 @@ describe("log panes (#103)", () => {
       close() { this.closed = true; this.readyState = 2; }
     };
     const onDone = vi.fn();
-    await mount(<LiveLogs deployId={7} onDone={onDone} />);
+    await mount(<LiveLogs deploy={{ id: 7 }} onDone={onDone} />);
     act(() => { es.readyState = 1; es.onopen(); es.onmessage({ data: "one" }); es.onmessage({ data: "two" }); });
     act(() => { es.readyState = 0; es.onerror(); });       // wifi blip: the browser is retrying
     expect(es.closed).toBe(false);
@@ -92,7 +92,7 @@ describe("log panes (#103)", () => {
       addEventListener() {}
       close() {}
     };
-    await mount(<LiveLogs deployId={7} />);
+    await mount(<LiveLogs deploy={{ id: 7 }} />);
     act(() => { es.readyState = 2; es.onerror(); });
     expect(host.querySelector('[role="alert"]').textContent).toContain("log stream closed");
     expect(button("reconnect")).toBeDefined();

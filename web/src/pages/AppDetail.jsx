@@ -11,6 +11,8 @@ import {
 } from "../api";
 import { StatusBadge } from "./AppsList";
 import { errorText, MutError, LoadError } from "../components/Errors.jsx";
+import Time from "../components/Time.jsx";
+import { fmtClock, fmtDuration, fmtFull, fmtIn, zoneName, localDeployLog, localRuntimeLog } from "../time";
 
 const TABS = ["deploys", "background", "analytics", "logs", "domains", "env", "secrets", "settings"];
 
@@ -18,7 +20,7 @@ export default function AppDetail() {
   const { id } = useParams();
   const qc = useQueryClient();
   const [tab, setTab] = useState("deploys");
-  const [liveId, setLiveId] = useState(null);
+  const [live, setLive] = useState(null);   // the deploy whose log is open
 
   const appQ = useQuery({ queryKey: ["app", id], queryFn: () => getApp(id) });
   const app = appQ.data;
@@ -30,16 +32,16 @@ export default function AppDetail() {
   });
   const deploysQ = useQuery({
     queryKey: ["deploys", id], queryFn: () => listDeploys(id),
-    refetchInterval: liveId ? 2000 : false,
+    refetchInterval: live ? 2000 : false,
   });
 
   const deployMut = useMutation({
     mutationFn: () => triggerDeploy(id),
-    onSuccess: (d) => { setLiveId(d.id); qc.invalidateQueries({ queryKey: ["deploys", id] }); },
+    onSuccess: (d) => { setLive(d); qc.invalidateQueries({ queryKey: ["deploys", id] }); },
   });
   const rollbackMut = useMutation({
     mutationFn: (deployId) => rollback(id, deployId),
-    onSuccess: (d) => { setLiveId(d.id); qc.invalidateQueries({ queryKey: ["deploys", id] }); },
+    onSuccess: (d) => { setLive(d); qc.invalidateQueries({ queryKey: ["deploys", id] }); },
   });
 
   if (!app) return appQ.isError
@@ -76,7 +78,7 @@ export default function AppDetail() {
         </div>
       </div>
 
-      {liveId && <LiveLogs deployId={liveId} onDone={() => {
+      {live && <LiveLogs deploy={live} onDone={() => {
         qc.invalidateQueries({ queryKey: ["app", id] });
         qc.invalidateQueries({ queryKey: ["deploys", id] });
       }} />}
@@ -126,7 +128,7 @@ function UptimePill({ uptime }) {
   const pct = uptime.uptime_24h != null ? ` · ${uptime.uptime_24h}% 24h` : "";
   return (
     <span className="inline-flex items-center gap-2 mono text-xs text-[var(--color-muted)]"
-          title={uptime.since ? `since ${uptime.since}` : ""}>
+          title={uptime.since ? `since ${fmtFull(uptime.since)}` : ""}>
       <span className="dot" style={{ background: c, boxShadow: `0 0 8px ${c}66` }} />
       {uptime.up ? "up" : "down"}{pct}
     </span>
@@ -154,7 +156,7 @@ function AnalyticsTab({ id }) {
 
       {/* tiny bar series */}
       <div className="card p-5">
-        <div className="eyebrow mb-4">Views per day</div>
+        <div className="eyebrow mb-4">Views per day <span className="text-[var(--color-muted)] normal-case">· days in UTC</span></div>
         <div className="flex items-end gap-1.5 h-28">
           {data.series.map((d) => (
             <div key={d.date} className="flex-1 flex flex-col items-center gap-1" title={`${d.date}: ${d.views}`}>
@@ -230,12 +232,12 @@ function RuntimeLogs({ id }) {
   const box = useRef(null);
   const { data, isFetching, dataUpdatedAt, refetch } = q;
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [data]);
-  const updated = dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : "—";
+  const updated = dataUpdatedAt ? fmtClock(dataUpdatedAt) : "—";
   return (
     <div className="card overflow-hidden">
       <div className="px-4 py-2.5 border-b border-[var(--color-line)] flex items-center justify-between">
         <span className="mono text-xs text-[var(--color-muted)]">
-          runtime logs · auto-refresh 30s · updated {updated}
+          runtime logs · times {zoneName()} · auto-refresh 30s · updated {updated}
         </span>
         <button onClick={() => refetch()} disabled={isFetching}
                 className="mono text-xs text-acid hover:underline linkbtn disabled:opacity-50">
@@ -243,7 +245,7 @@ function RuntimeLogs({ id }) {
         </button>
       </div>
       <pre ref={box} className="mono text-[12px] leading-relaxed p-4 h-[28rem] overflow-auto codeblock m-0">
-        {logText(q, "logs")}
+        {logText(q, "logs", localRuntimeLog)}
       </pre>
     </div>
   );
@@ -251,13 +253,14 @@ function RuntimeLogs({ id }) {
 
 // What a log pane shows. An empty log is a result, not "loading" (#103), and a
 // failed read says so instead of showing the last good text as current.
-function logText(q, field) {
+function logText(q, field, local = (text) => text) {
   if (q.isError) return `could not load the log: ${errorText(q.error)}`;
   if (!q.data) return "loading…";
-  return q.data[field] || "(no output)";
+  return q.data[field] ? local(q.data[field]) : "(no output)";
 }
 
-export function LiveLogs({ deployId, onDone }) {
+export function LiveLogs({ deploy, onDone }) {
+  const deployId = deploy.id;
   const [lines, setLines] = useState([]);
   const [done, setDone] = useState(null);
   const [conn, setConn] = useState("connecting");   // connecting | open | retrying | closed
@@ -279,7 +282,9 @@ export function LiveLogs({ deployId, onDone }) {
   return (
     <div className="card overflow-hidden mb-7">
       <div className="px-4 py-2.5 border-b border-[var(--color-line)] flex items-center justify-between gap-3 flex-wrap">
-        <span className="mono text-xs text-[var(--color-muted)]">deploy #{deployId} · times UTC</span>
+        <span className="mono text-xs text-[var(--color-muted)]">
+          deploy #{deployId} · started <Time value={deploy.created_at} /> · times {zoneName(deploy.created_at || undefined)}
+        </span>
         {done ? <StatusBadge status={done} />
           : conn === "retrying" ? <span role="status" className="mono text-xs" style={{ color: "#febc2e" }}>connection lost · reconnecting…</span>
           : conn === "closed" ? (
@@ -290,7 +295,7 @@ export function LiveLogs({ deployId, onDone }) {
           ) : null}
       </div>
       <pre ref={box} className="mono text-[12px] leading-relaxed p-4 h-64 overflow-auto codeblock m-0">
-        {lines.join("\n") || (done ? "(no output)" : "waiting for logs…")}
+        {localDeployLog(lines, deploy.created_at).join("\n") || (done ? "(no output)" : "waiting for logs…")}
       </pre>
     </div>
   );
@@ -309,9 +314,7 @@ function DeployHistory({ deploys, onRollback }) {
             <tr key={d.id} className="border-t border-[var(--color-line)]">
               <td className="px-4 py-3 mono">{d.id}</td>
               <td><StatusBadge status={d.status} /></td>
-              <td className="mono text-xs text-[var(--color-muted)] whitespace-nowrap" title={fmtTime(d.created_at)}>
-                {d.created_at ? fmtAgo(d.created_at) : "—"}
-              </td>
+              <td className="mono text-xs text-[var(--color-muted)] whitespace-nowrap"><Time value={d.created_at} ago /></td>
               <td className="mono text-xs text-[var(--color-muted)] whitespace-nowrap">{fmtDuration(d.created_at, d.finished_at)}</td>
               <td className="mono text-xs text-[var(--color-muted)]">{d.ref?.slice(0, 12)}</td>
               <td className="mono text-xs text-[var(--color-muted)]">{d.commit?.slice(0, 12) || "—"}</td>
@@ -328,23 +331,6 @@ function DeployHistory({ deploys, onRollback }) {
       </table>
     </div>
   );
-}
-
-function fmtTime(iso) { try { return new Date(iso).toLocaleString(); } catch { return iso; } }
-// Elapsed time between two ISO timestamps, e.g. "1m 12s". "—" if not finished yet.
-function fmtDuration(startIso, endIso) {
-  if (!startIso || !endIso) return "—";
-  const s = Math.round((new Date(endIso) - new Date(startIso)) / 1000);
-  if (s < 0) return "—";
-  if (s < 60) return `${s}s`;
-  return `${Math.floor(s / 60)}m ${s % 60}s`;
-}
-function fmtAgo(iso) {
-  const s = Math.floor((Date.now() - new Date(iso)) / 1000);
-  if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
 }
 
 function RunBadge({ status }) {
@@ -387,7 +373,7 @@ function BackgroundTab({ id }) {
       </section>
 
       <section className="space-y-3">
-        <div className="eyebrow">Cron jobs <span className="text-[var(--color-muted)] normal-case">· UTC</span></div>
+        <div className="eyebrow">Cron jobs <span className="text-[var(--color-muted)] normal-case">· schedules in UTC · run times in {zoneName()}</span></div>
         {cron.length === 0
           ? <p className="mono text-xs text-[var(--color-muted)]">No cron jobs.</p>
           : <div className="space-y-2">{cron.map((c) => <CronRow key={c.id} id={id} job={c} />)}</div>}
@@ -450,7 +436,7 @@ function WorkerLogs({ id, worker }) {
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [q.data]);
   return (
     <pre ref={box} className="mono text-[11px] leading-relaxed p-3 h-56 overflow-auto codeblock bg-[var(--color-ink)] border border-[var(--color-line)] rounded m-0 mt-3">
-      {logText(q, "logs")}
+      {logText(q, "logs", localRuntimeLog)}
     </pre>
   );
 }
@@ -471,9 +457,9 @@ function CronRow({ id, job }) {
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3 min-w-0">
           <span className="mono text-sm">{job.name}</span>
-          <span className="mono text-xs text-acid">{job.schedule}</span>
+          <span className="mono text-xs text-acid" title="The schedule is in UTC, as in the manifest">{job.schedule} UTC</span>
           {job.last_status && <RunBadge status={job.last_status} />}
-          {job.last_run_at && <span className="mono text-[11px] text-[var(--color-muted)]" title={job.last_run_at}>{fmtAgo(job.last_run_at)}</span>}
+          {job.last_run_at && <Time value={job.last_run_at} ago className="mono text-[11px] text-[var(--color-muted)]" />}
         </div>
         <div className="flex items-center gap-3 shrink-0">
           <button onClick={() => run.mutate()} disabled={run.isPending} className="text-xs text-acid hover:underline linkbtn">
@@ -485,6 +471,12 @@ function CronRow({ id, job }) {
         </div>
       </div>
       <div className="mono text-[11px] text-[var(--color-muted)] mt-1.5 truncate">$ {job.command}</div>
+      <div className="mono text-[11px] text-[var(--color-muted)] mt-1">
+        {!job.enabled ? "disabled"
+          : !job.next_run_at ? "next run: unknown (bad schedule)"
+          : new Date(job.next_run_at) <= Date.now() ? "next run: due now"
+          : <>next run: <Time value={job.next_run_at} /> ({fmtIn(job.next_run_at)})</>}
+      </div>
       <MutError mut={run} fallback="Run did not start" className="text-xs mt-1.5" />
       {open && <CronRuns id={id} jobId={job.id} />}
     </div>
@@ -510,7 +502,7 @@ function CronRuns({ id, jobId }) {
                   className="w-full flex items-center justify-between text-left linkbtn px-0 py-1">
             <span className="flex items-center gap-2">
               <RunBadge status={r.status} />
-              <span className="mono text-[11px] text-[var(--color-muted)]">{fmtTime(r.started_at)}</span>
+              <Time value={r.started_at} seconds className="mono text-[11px] text-[var(--color-muted)]" />
               {r.exit_code != null && <span className="mono text-[11px] text-[var(--color-muted)]">exit {r.exit_code}</span>}
             </span>
             <span className="text-[11px] text-acid">{openRun === r.id ? "hide log" : "log"}</span>
@@ -864,11 +856,11 @@ function SettingsTab({ id, app }) {
         <div className="text-sm font-medium">Push-to-deploy</div>
         {app.webhook_seen_at ? (
           <p className="mono text-xs" style={{ color: "var(--color-acid)" }}>
-            ✓ webhook connected · last event {new Date(app.webhook_seen_at).toLocaleString()}
+            ✓ webhook connected · last event <Time value={app.webhook_seen_at} />
           </p>
         ) : app.webhook_rejected_at ? (
           <p className="mono text-xs" style={{ color: "#febc2e" }}>
-            ⚠ delivery rejected (bad signature) · last {new Date(app.webhook_rejected_at).toLocaleString()}
+            ⚠ delivery rejected (bad signature) · last <Time value={app.webhook_rejected_at} />
             <br />
             the hook exists but its secret is wrong — re-save it with{" "}
             <span className="mono">KOYRA_WEBHOOK_SECRET</span>.

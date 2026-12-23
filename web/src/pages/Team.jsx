@@ -5,6 +5,7 @@ import {
   listAllowedUsers, addAllowedUser, removeAllowedUser,
   listApiTokens, createApiToken, revokeApiToken,
 } from "../api";
+import Time from "../components/Time.jsx";
 
 export default function Team() {
   const qc = useQueryClient();
@@ -121,7 +122,7 @@ function ApiTokens() {
             <span className={`mono text-sm ${t.revoked_at ? "line-through text-[var(--color-muted)]" : ""}`}>{t.name}</span>
             <div className="flex items-center gap-3">
               <span className="mono text-xs text-[var(--color-muted)]">
-                by @{t.created_by} · {t.last_used_at ? `used ${new Date(t.last_used_at).toLocaleDateString()}` : "never used"}
+                by @{t.created_by} · {t.last_used_at ? <>used <Time value={t.last_used_at} ago /></> : "never used"}
               </span>
               {t.revoked_at
                 ? <span className="mono text-xs text-[var(--color-muted)]">revoked</span>
