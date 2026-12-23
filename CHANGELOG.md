@@ -13,6 +13,12 @@ track functional changes by theme rather than tagged semver releases. Newest fir
   start, and the deploy waits longer for more copies, as they are replaced one at a time. A pinned
   app refuses more than one copy: it keeps its data on one node.
 
+### Changed
+
+- **Site and blog are easier to find and read** — titles match what people search for, the home page
+  shows its FAQ, and every post links to related ones. Wrong examples and claims in the older posts
+  are fixed: all manifests in them now parse (#172).
+
 ### Fixed
 
 - **Restarts no longer push out older backups** — koyracloud made a backup at every start and kept
