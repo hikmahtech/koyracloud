@@ -27,6 +27,9 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **Restarts no longer push out older backups** — koyracloud made a backup at every start and kept
+  only the newest 14, so a day of deploys could erase a week of history. It now waits until the next
+  one is due.
 - **Backups are checked and visible** — each snapshot is verified before it counts, a failure is
   logged and tried again after 10 minutes, and `koyracloud_backup_age_seconds` and
   `koyracloud_backup_snapshots` let you alert on it. `restore` refuses a damaged snapshot and leaves
