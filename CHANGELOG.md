@@ -18,6 +18,15 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 - **Site and blog are easier to find and read** — titles match what people search for, the home page
   shows its FAQ, and every post links to related ones. Wrong examples and claims in the older posts
   are fixed: all manifests in them now parse (#172).
+- **Smaller, safer control-plane image** — Python packages come from `uv.lock`, the versions CI
+  tests. Base images are pinned by digest and the docker CLI is 29.10.2 (was 27.5.1). `curl` and
+  `pip` are no longer in the image. A scan on 2026-12-23 found no known vulnerability with a fix
+  (was 1 critical, 29 high).
+- **CI tests the image before it ships** — each pull request builds, starts and scans it, builds the
+  runtime image, and runs the web tests and the 8 UI-serving tests that were always skipped. Actions
+  are pinned by commit, and Dependabot proposes updates each week.
+- **`.dockerignore` lists what goes in** — `deploy/koyracloud.env` and local `.env` files stay out of
+  the build context.
 
 ### Fixed
 

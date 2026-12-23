@@ -1,0 +1,51 @@
+# Keeps the pinned versions fresh: action SHAs, base-image digests, uv.lock and
+# package-lock.json. One grouped pull request per ecosystem per week. Merging
+# one to main ships a new control-plane image, like any other merge.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # A runtime-image bump reaches apps only after that image is rebuilt and
+  # pushed by hand (deploy/README.md).
+  - package-ecosystem: docker
+    directories: [/control-plane, /runtime-image]
+    schedule:
+      interval: weekly
+    groups:
+      images:
+        patterns: ["*"]
+    ignore:
+      # Stay on Python 3.12 and Node 22: apps build on these.
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+      # App images are built by this CLI's legacy builder, which a later major
+      # may drop. Move it by hand, after a test deploy.
+      - dependency-name: docker
+        update-types: ["version-update:semver-major"]
+
+  # The image installs exactly uv.lock, so Python fixes arrive only through
+  # these pull requests.
+  - package-ecosystem: uv
+    directory: /control-plane
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      web:
+        patterns: ["*"]
+        update-types: [minor, patch]

@@ -6,7 +6,9 @@
 # own CMD.
 # Pinned to bookworm (Debian 12): the unsuffixed python:3.12-slim now tracks
 # trixie (Debian 13), whose apt index 404s here and breaks the node install.
-FROM python:3.12-slim-bookworm
+# Pinned by digest; Dependabot (.github/dependabot.yml) moves the pin. A new pin
+# reaches apps only after this image is rebuilt and pushed (see deploy/README.md).
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git curl ca-certificates \
