@@ -314,11 +314,10 @@ SECRETS = [
     "got koyra_" + "a1" * 20, "got eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl", f"got {R}", f"HASHED={R}==",
     "DB_PASSWORD=x&hunter2,y", "PASSWORD:          hunter2", '{"password": ["hunter2", "b"], "n": 1}',
     r'{"password": "x\"hunter2"}', "MY_SECRET=x;hunter2}",
-    "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nhunter2\n-----END PGP PRIVATE KEY BLOCK-----",
-    "-----BEGIN PRIVATE KEY-----\nhunter2\nhunter2",                    # the end is missing
-    "10:00:01 hunter2/x\n10:00:02 hunter2\n10:00:03 -----END PRIVATE KEY-----",   # the start is
+    "DB_PASS=hunter2", "PGPASS=hunter2", "smtpPass: hunter2", "postgres://app:hun/ter2@db/x",
+    "psql --password hunter2 -h db", "run --api-token 'two words'", "ENV DB_PASSWORD hunter2", "-pass hunter2",
     r'"-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----\n"',
-    "-----BEGIN RSA PRIVATE KEY-----\nhunter2\nhunter2\n-----END RSA PRIVATE KEY-----",
+    r"key -----BEGIN PRIVATE KEY-----\nhunter2", r"\nhunter2\n-----END PRIVATE KEY-----",
 ]
 
 
@@ -330,12 +329,32 @@ def test_common_secret_shapes_are_masked(text):
         assert piece not in out
 
 
-def test_only_the_key_is_hidden():
-    log = "a\nx -----BEGIN PRIVATE KEY-----\nk1\n-----END PRIVATE KEY----- y\nb"
-    assert srv.mask(log) == "a\nx [masked private key]\n y\nb"
+KEY_LINE = "IEiuUjRUsk4oQJYq/Axa5rC4+bTq/9vWc2Lr0Zk7Nf3Xy8Pd1Gh6Ms5Ja/Ut+Eo2"
+
+
+@pytest.mark.parametrize("prefix", ["", "2026-12-24T10:15:00.123456789Z "])
+@pytest.mark.parametrize("kind", ["PRIVATE KEY", "RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK"])
+@pytest.mark.parametrize("part", ["whole", "start", "end", "middle"])
+def test_any_part_of_a_private_key_is_hidden(prefix, kind, part):
+    lines = [KEY_LINE] * 6 + ["Qx7/Rt2Lm=="]
+    lines = {"start": lines[:3], "middle": lines[2:4]}.get(part, lines)
+    lines = [f"-----BEGIN {kind}-----"] * (part in ("whole", "start")) + lines
+    lines += [f"-----END {kind}-----"] * (part in ("whole", "end"))
+    out = srv.mask("\n".join(prefix + ln for ln in ["before", *lines, "after"]))
+    assert KEY_LINE[:12] not in out and KEY_LINE[-12:] not in out and "Qx7" not in out
+    assert out.startswith(prefix + "before\n") and out.endswith("\n" + prefix + "after")
+    assert out.count("\n") == len(lines) + 1
+
+
+@pytest.mark.parametrize("marker", ["-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", KEY_LINE])
+def test_a_visitor_cannot_hide_other_lines(marker):
+    log = ["ERROR db down"] * 90
+    lines, _ = srv.safe_lines("\n".join([*log, f'GET / 200 "{marker}"', f"GET / {marker}", *log]))
+    assert lines.count("ERROR db down") == 180
+
+
+def test_the_rest_of_a_json_line_stays():
     assert srv.mask('{"token": 5, "level": "error"}') == '{"token": [masked], "level": "error"}'
-    many = "-----BEGIN PRIVATE KEY-----\n" + "line\n" * 500 + "last"
-    assert srv.mask(many).endswith("line\nlast")      # a stray BEGIN cannot hide a whole log
 
 
 def test_a_stray_terminal_code_hides_no_later_line():
@@ -375,7 +394,8 @@ def test_a_mail_address_keeps_its_domain():
     "commit 0f3c9a1b2d4e5f60718293a4b5c6d7e8f9012345",
     "image reg.example.com/koyra/shop@sha256:" + "0123456789abcdef" * 4,
     "id 123e4567-e89b-12d3-a456-426614174000", "GET /static/app.js 200 12ms",
-    "2026-12-24T10:15:00.123456789Z listening on 0.0.0.0:8000", "author: Bob",
+    "2026-12-24T10:15:00.123456789Z listening on 0.0.0.0:8000", "author: Bob", "3 tests passed: ok", "bypassed=3",
+    "COPY --from=build /app/dist /usr/share/nginx/html", "ENV NODE_VERSION 22", "http://db:5432/x ready",
     "Successfully installed fastapi-0.115.0 uvicorn-0.34.0", "https://example.com/a/b?page=2"])
 def test_ordinary_text_is_not_masked(text):
     assert srv.mask(text) == text

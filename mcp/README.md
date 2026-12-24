@@ -30,11 +30,19 @@ could then change the code that holds your token. Read `server.py` at the commit
 commit=<full hash of the commit you read>
 git show "$commit:mcp/server.py" | sudo install -D -o root -m 0644 /dev/stdin /usr/local/lib/koyracloud-mcp/server.py
 git show "$commit:mcp/server.py" | sha256sum
-sha256sum /usr/local/lib/koyracloud-mcp/server.py   # must be the same
+sha256sum /usr/local/lib/koyracloud-mcp/server.py
 ```
 
-Root owns the copy, so programs you run cannot change it. (On macOS, `install` has no `-D`: make the
-folder with `sudo mkdir -p` first, and use `shasum -a 256`.)
+The two checksums must be the same. Root owns the copy, so programs you run cannot change it.
+
+On macOS, replace the second line with these, and use `shasum -a 256` for the checksums:
+
+```sh
+sudo mkdir -p /usr/local/lib/koyracloud-mcp
+git show "$commit:mcp/server.py" | sudo tee /usr/local/lib/koyracloud-mcp/server.py > /dev/null
+sudo chown root /usr/local/lib/koyracloud-mcp /usr/local/lib/koyracloud-mcp/server.py
+sudo chmod 755 /usr/local/lib/koyracloud-mcp && sudo chmod 644 /usr/local/lib/koyracloud-mcp/server.py
+```
 
 **2. Create the token.** On the Team page, under "API tokens": put the month in the name
 (`mcp-read-2026-12`, names cannot be reused), pick scope `read` and 90 days. Tick "Only some apps" to
@@ -42,13 +50,14 @@ leave out apps whose logs an AI must not see. Never use an `admin` token: the se
 with one.
 
 **3. Save the token and the address.** `read -rs` keeps the token off the screen and out of your
-shell history:
+shell history. After the `read` line, paste the token and press Enter. In the last line, use your
+dashboard's address:
 
 ```sh
 mkdir -p ~/.config/koyracloud && chmod 700 ~/.config/koyracloud
 cd ~/.config/koyracloud && touch mcp-token mcp-url && chmod 600 mcp-token mcp-url
-read -rs t && printf '%s\n' "$t" > mcp-token; unset t     # paste the token, press Enter
-echo 'https://koyra.example.com' > mcp-url                # your dashboard's address
+read -rs t && printf '%s\n' "$t" > mcp-token; unset t
+echo 'https://koyra.example.com' > mcp-url
 ```
 
 The server refuses to start if either file is a symlink, belongs to someone else, or can be read by
