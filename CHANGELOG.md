@@ -7,6 +7,11 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Added
 
+- **Read-only MCP server** — `mcp/server.py` lets Claude Code or another AI client see apps, deploys,
+  cron runs and logs with a `read` token. It cannot change anything and refuses admin tokens. Log
+  text is cleaned, masked, cut to 12,000 characters and marked as untrusted, and the three log tools
+  ask you each time. One file, no dependencies, Python 3.11 or newer. Setup and limits are in
+  `mcp/README.md` (#173).
 - **Alerts for cron jobs** — an email when a job starts to fail and when it works again, and
   `koyracloud_cron_last_run_failed` for as long as it fails.
 - **Read-only API tokens** — a token now has a scope, chosen when it is made. `read` can see apps,
@@ -42,6 +47,8 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **Cut cron logs say so** — a run's log that is too long now starts with a notice, and no longer
+  starts in the middle of a line, which could be half of a secret (#173).
 - **Blog corrections reach the site** — when Payload also has a post, the copy that changed last is
   used. Before, Payload always won, so changes to a post's file were built but never shown (#172).
 - **A lost alert is no longer silent** — a failed email is retried, logged and shown on the app's

@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from koyracloud import app as app_mod
-from koyracloud import audit, auth, redact
+from koyracloud import audit, auth, docker_ctl, redact
 from koyracloud.config import Settings
 from koyracloud.crypto import CryptoBox
 from koyracloud.models import (ApiToken, ApiTokenEvent, App, AppRedis, CronJob, CronRun, Deploy,
@@ -319,7 +319,7 @@ def test_a_value_on_the_cut_line_is_hidden_whole(scoped, seeded):
     # Cutting first would leave the end of the secret, which no longer matches.
     with scoped["db"].session() as s:
         s.get(Deploy, seeded["deploy_id"]).log = (
-            "x" * 5000 + REDIS_PASSWORD + "y" * (12_000 - len(app_mod.LOG_CUT_NOTICE) - 6))
+            "x" * 5000 + REDIS_PASSWORD + "y" * (12_000 - len(docker_ctl.LOG_CUT_NOTICE) - 6))
         s.commit()
     got = _bearer(scoped, _token(scoped)).get(f"/api/deploys/{seeded['deploy_id']}/log").json()
     assert "8842" not in got["log"] and len(got["log"]) == 12_000

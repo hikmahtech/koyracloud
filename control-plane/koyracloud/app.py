@@ -27,7 +27,7 @@ from koyracloud.crypto import CryptoBox
 from koyracloud.db import Database
 from koyracloud.deployer import (ACTIVE_STATUSES, Deployer, _aware, fail_orphaned_deploys,
                                  is_in_flight, snapshot_active_deploys)
-from koyracloud.docker_ctl import CLIDockerControl, DockerControl
+from koyracloud.docker_ctl import LOG_CUT_NOTICE, CLIDockerControl, DockerControl
 from koyracloud.models import (AllowedUser, ApiToken, ApiTokenEvent, App, AppAnalytics, AppMember,
                                 AppNotify, AppPin, AppRedis, CronJob, CronRun, Deploy,
                                 Domain, DomainCert, EnvVar, Hit, Secret, User,
@@ -63,7 +63,6 @@ BAD_TOKENS_PER_MINUTE = 10          # per client IP
 TOKEN_EVENTS_KEPT = 5000            # per token, for refused calls and writes each
 TOKEN_EVENTS_SHOWN = 20             # the same, on the Team page
 UNKNOWN_TOKEN = "?"                 # never a real name: names are slugs
-LOG_CUT_NOTICE = "[koyra] log cut: only the newest part is shown\n"
 
 
 def cut_log(text: str) -> str:

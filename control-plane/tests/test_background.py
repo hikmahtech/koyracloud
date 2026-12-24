@@ -8,6 +8,7 @@ import pytest
 
 from koyracloud import redisbus, scheduler
 from koyracloud.deployer import Deployer, _DeployLog
+from koyracloud.docker_ctl import LOG_CUT_NOTICE
 from koyracloud.models import App, AppPin, AppRedis, BuiltImage, CronJob, CronRun, Deploy, EnvVar
 
 from conftest import FakeDocker, make_fake_cloner
@@ -275,6 +276,19 @@ def test_launch_runs_job_and_records_success(env):
         run = s.get(CronRun, run_id)
         assert run.status == "success" and run.exit_code == 0
         assert s.get(CronJob, jid).last_run_at is not None
+
+
+def test_a_long_run_log_says_it_was_cut(env):
+    jid = _add_cron(env["db"], _make_app(env["db"], live=True))
+    for log, stored in (("x" * 10_000, "x" * 10_000),
+                        ("PASSWORD=" + "s" * 90 + " ok" * 3320, LOG_CUT_NOTICE + ("ok " * 3320).strip()),
+                        ("PASS=" + "a b " * 30 + "\n" + "ok\n" * 3320, LOG_CUT_NOTICE + "ok\n" * 3320),
+                        ("a\n" + "ok\n" * 3333 + "z", LOG_CUT_NOTICE + "ok\n" * 3333 + "z"),
+                        ("x" * 10_001, LOG_CUT_NOTICE)):
+        env["docker"].job_log = log
+        run_id = scheduler.launch(env["db"], env["docker"], env["settings"], env["crypto"], jid)
+        with env["db"].session() as s:
+            assert s.get(CronRun, run_id).log == stored
 
 
 def test_launch_uses_built_image_tag_for_live_commit(env):
