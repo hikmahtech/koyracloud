@@ -4,9 +4,9 @@ import { createRoot } from "react-dom/client";
 import { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-vi.mock("../api", () => ({ getEnv: vi.fn(), putEnv: vi.fn(), getCronRunLog: vi.fn(), getRuntimeLogs: vi.fn() }));
-import { getEnv, putEnv, getCronRunLog, getRuntimeLogs } from "../api";
-import { EnvEditor, LiveLogs, CronRunLog, RuntimeLogs, pollDeploys } from "./AppDetail.jsx";
+vi.mock("../api", () => ({ getEnv: vi.fn(), putEnv: vi.fn(), getCronRunLog: vi.fn(), getRuntimeLogs: vi.fn(), setOwner: vi.fn(), listAllowedUsers: vi.fn() }));
+import { getEnv, putEnv, getCronRunLog, getRuntimeLogs, setOwner, listAllowedUsers } from "../api";
+import { EnvEditor, LiveLogs, CronRunLog, RuntimeLogs, OwnerForm, pollDeploys } from "./AppDetail.jsx";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 let root, host;
@@ -162,5 +162,28 @@ describe("log panes (#103)", () => {
     expect(host.querySelector('[role="alert"]').textContent).toContain("log stream closed");
     expect(button("reconnect")).toBeDefined();
     delete globalThis.EventSource;
+  });
+});
+
+describe("OwnerForm (#80)", () => {
+  it("offers everyone who can sign in but the owner, and asks before it transfers", async () => {
+    listAllowedUsers.mockResolvedValue({ admins: ["root"], members: [{ login: "bob" }, { login: "alice" }] });
+    setOwner.mockResolvedValue({});
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await mount(<OwnerForm id="1" owner="Alice" />);
+    const select = host.querySelector("select");
+    expect([...select.options].map((o) => o.value)).toEqual(["", "root", "bob"]);
+    expect(button("Transfer").disabled).toBe(true);
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "bob");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => { button("Transfer").click(); });
+    expect(setOwner).not.toHaveBeenCalled();
+    ask.mockReturnValue(true);
+    await act(async () => { button("Transfer").click(); });
+    await tick();
+    expect(setOwner).toHaveBeenCalledWith("1", "bob");
+    ask.mockRestore();
   });
 });

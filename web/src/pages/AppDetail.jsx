@@ -6,7 +6,7 @@ import {
   getEnv, putEnv, listSecretKeys, putSecret, deleteSecret,
   listDomains, addDomain, setPrimaryDomain, deleteDomain, verifyDomain, getConfig,
   getStatus, getRuntimeLogs, getUptime, getAnalytics, setAnalytics,
-  getNotify, setNotify, listMembers, addMember, removeMember,
+  getNotify, setNotify, listMembers, addMember, removeMember, setOwner, listAllowedUsers, getMe,
   getBackground, getWorkerLogs, getCronRuns, getCronRunLog, runCronNow,
 } from "../api";
 import { StatusBadge } from "./AppsList";
@@ -832,7 +832,45 @@ function NotifyCard({ id }) {
   );
 }
 
+export function OwnerForm({ id, owner }) {
+  const qc = useQueryClient();
+  const team = useQuery({ queryKey: ["allowed-users"], queryFn: listAllowedUsers });
+  const [login, setLogin] = useState("");
+  const save = useMutation({
+    mutationFn: () => setOwner(id, login),
+    onSuccess: () => {
+      setLogin("");
+      for (const k of ["members", "notify", "app"]) qc.invalidateQueries({ queryKey: [k, id] });
+      qc.invalidateQueries({ queryKey: ["apps"] });
+    },
+  });
+  const people = [...(team.data?.admins || []), ...(team.data?.members || []).map((m) => m.login)]
+    .filter((l) => l.toLowerCase() !== (owner || "").toLowerCase());
+  return (
+    <div className="border-t border-[var(--color-line)] pt-3 space-y-2">
+      <label htmlFor="new-owner" className="text-sm font-medium">Owner</label>
+      <p className="text-xs text-[var(--color-muted)]">
+        Hand this app to someone else. The old owner loses access, unless they are an admin or a member. A private
+        repo is then cloned with the new owner’s GitHub access. The address for email alerts does not change.
+      </p>
+      {team.isError && <LoadError query={team} what="the team" />}
+      <form className="flex gap-2" onSubmit={(e) => {
+        e.preventDefault();
+        if (login && confirm(`Make @${login} the owner of this app?`)) save.mutate();
+      }}>
+        <select id="new-owner" className="input mono" value={login} onChange={(e) => setLogin(e.target.value)}>
+          <option value="">{owner ? `@${owner} (now)` : "no owner"}</option>
+          {people.map((l) => <option key={l} value={l}>@{l}</option>)}
+        </select>
+        <button className="btn text-sm shrink-0" disabled={!login || save.isPending}>{save.isPending ? "Saving…" : "Transfer"}</button>
+      </form>
+      <MutError mut={save} fallback="The owner was not changed" />
+    </div>
+  );
+}
+
 function MembersCard({ id }) {
+  const me = useQuery({ queryKey: ["me"], queryFn: getMe });
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["members", id], queryFn: () => listMembers(id) });
   const { data } = q;
@@ -867,6 +905,7 @@ function MembersCard({ id }) {
       </form>
       <MutError mut={add} fallback="Member was not added" />
       <MutError mut={remove} fallback="Member was not removed" />
+      {me.data?.is_admin && data && <OwnerForm id={id} owner={data.owner_login} />}
     </div>
   );
 }

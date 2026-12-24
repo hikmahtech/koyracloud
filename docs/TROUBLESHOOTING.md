@@ -136,6 +136,32 @@ Traefik isn't routing it: confirm Traefik is attached to `traefik_public`
 points at the edge node. The example edge in
 `deploy/examples/traefik-stack.yml` satisfies all of it.
 
+## An app with SQLite fails with `disk I/O error`
+
+Its database is under `persist:`, so it is on the NFS. After a short network fault the NFS client can
+lose the open file, and every query fails until the app restarts. Restart it now with
+`docker service update --force koyra-<app>_<app>`. To stop it happening again, move the data off
+the NFS:
+
+### Move an app's data to its node
+
+`persist_local:` keeps a directory on the disk of the node the app is pinned to. koyracloud does not
+back that disk up, so plan a copy of your own. The app is down during the move.
+
+1. In the app's **Settings**, turn on **Pin to node** and deploy once. The page then shows the node.
+2. Stop the app: `docker service scale koyra-<app>_<app>=0`, and the same for each worker.
+3. On that node, copy the files (here for `data`):
+
+   ```bash
+   docker run --rm -v koyra-<app>_koyra-<app>-data:/from:ro \
+     -v koyra-<app>_koyra-<app>-data-local:/to alpine cp -a /from/. /to/
+   ```
+
+   Without an NFS server, use `<KOYRA_NFS_BASE>/<app>/data:/from:ro` as the first `-v`.
+4. Rename the old folder, so it stays as a backup: `mv <KOYRA_NFS_BASE>/<app>/data{,.old}`. A deploy is
+   refused while the old folder still has files.
+5. In `.paas/app.yaml`, move `data` from `persist:` to `persist_local:` and deploy.
+
 ## Still stuck?
 
 `docker service logs koyracloud_control-plane --tail 100` usually names the

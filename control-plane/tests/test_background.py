@@ -9,6 +9,7 @@ import pytest
 from koyracloud import redisbus, scheduler
 from koyracloud.deployer import Deployer, _DeployLog
 from koyracloud.docker_ctl import LOG_CUT_NOTICE
+from koyracloud.manifest import parse_manifest
 from koyracloud.models import App, AppPin, AppRedis, BuiltImage, CronJob, CronRun, Deploy, EnvVar
 
 from conftest import FakeDocker, make_fake_cloner
@@ -934,3 +935,71 @@ def test_old_database_gets_the_cron_alert_mark(env):
     db._migrate()
     with db.session() as s:
         assert s.get(CronJob, jid).alerted is False
+
+
+def _local_persist_deploy(env, tmp_path, name, pin="node1", manifest="", pinned=True):
+    with env["db"].session() as s:
+        app = App(name=name, repo_url="https://github.com/o/r", branch="main",
+                  owner_login="tester", subdomain_token=name)
+        s.add(app)
+        s.flush()
+        if pinned:
+            s.add(AppPin(app_id=app.id, node=pin))
+        dep = Deploy(app_id=app.id, ref="main", status="pending")
+        s.add(dep)
+        s.commit()
+        app_id, deploy_id = app.id, dep.id
+    deployer = Deployer(settings=replace(env["settings"], nfs_base=str(tmp_path), nfs_server="nas"),
+                        docker=env["docker"], crypto=env["crypto"],
+                        cloner=make_fake_cloner(f"name: {name}\nruntime: python\n"
+                                                "start: uvicorn app:app\nport: 8000\n"
+                                                "persist: [uploads]\npersist_local: [data]\n" + manifest),
+                        redis_admin=env["redis_admin"])
+    deployer.run_deploy(env["db"], deploy_id)
+    with env["db"].session() as s:
+        d = s.get(Deploy, deploy_id)
+        pin = s.get(AppPin, app_id)
+        return d.status, d.log, pin.node if pin else None, \
+            [st for n, st in env["docker"].deployed if n == f"koyra-{name}"]
+
+
+def test_persist_local_is_a_plain_volume_on_the_pinned_node(env, tmp_path):
+    status, log, _, stacks = _local_persist_deploy(
+        env, tmp_path, "lp1", manifest="workers:\n  - {name: w, start: python w.py}\n")
+    assert status == "live", log
+    assert len(stacks) == 1
+    vols = stacks[0]["volumes"]
+    assert vols["koyra-lp1-data-local"] == {"driver": "local"}             # no NFS options
+    assert vols["koyra-lp1-uploads"]["driver_opts"]["type"] == "nfs"
+    for service in stacks[0]["services"].values():                         # web and worker
+        assert "koyra-lp1-data-local:/app/data" in service["volumes"]
+        assert service["deploy"]["placement"]["constraints"] == ["node.hostname == node1"]
+
+
+def test_persist_local_ties_a_new_app_to_its_node_at_once(env, tmp_path, monkeypatch):
+    # Not running yet when the deploy starts, so the node is learned afterwards.
+    nodes = iter(["", "node1"])
+    monkeypatch.setattr(Deployer, "_service_node", lambda self, name: next(nodes, "node1"))
+    status, log, node, stacks = _local_persist_deploy(env, tmp_path, "lp2", pin="")
+    assert (status, node) == ("live", "node1"), log
+    assert len(stacks) == 2
+    assert "placement" not in stacks[0]["services"]["lp2"]["deploy"]
+    assert stacks[1]["services"]["lp2"]["deploy"]["placement"]["constraints"] == \
+        ["node.hostname == node1"]
+
+
+def test_persist_local_refuses_to_lose_data(env, tmp_path):
+    status, log, _, stacks = _local_persist_deploy(env, tmp_path, "lp3", pinned=False)
+    assert status == "failed" and "Pin to node" in log and stacks == []
+
+    (tmp_path / "lp4" / "data").mkdir(parents=True)
+    (tmp_path / "lp4" / "data" / "app.db").write_text("x")
+    status, log, _, stacks = _local_persist_deploy(env, tmp_path, "lp4")
+    assert status == "failed" and "would start empty" in log and stacks == []
+
+
+@pytest.mark.parametrize("line", ["persist_local: [/data]", "persist_local: [../x]",
+                                  "persist: [data]\npersist_local: [data]"])
+def test_persist_local_refuses_bad_directories(line):
+    with pytest.raises(ValueError, match="persist_local"):
+        parse_manifest(f"name: x\nstart: run\n{line}\n")

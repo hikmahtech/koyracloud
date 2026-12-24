@@ -132,6 +132,7 @@ secrets:
                   <Field name="predeploy">Commands run on every start before the app — e.g. migrations. Must be idempotent.</Field>
                   <Field name="subdomain">Default host. Falls back to <span className="mono">&lt;name&gt;-&lt;token&gt;.apps.example.com</span> (a random token keeps names from colliding). Manage more in the Domains tab.</Field>
                   <Field name="persist">Directories that survive redeploys (NFS-backed volumes, mounted into the container).</Field>
+                  <Field name="persist_local">Like <span className="mono">persist</span>, but on the disk of the node the app is pinned to. Use it for SQLite (see Persistence below).</Field>
                   <Field name="cpu">CPU limit for the web service, e.g. <span className="mono">"0.5"</span>. Falls back to the instance default (capped so one app can't starve a node).</Field>
                   <Field name="memory">Memory limit for the web service, e.g. <span className="mono">256M</span>. Falls back to the instance default.</Field>
                   <Field name="cpu_reserve / memory_reserve">What swarm sets aside for the web service on its node, e.g. <span className="mono">"0.25"</span> / <span className="mono">384M</span>, so the scheduler counts it when placing apps. None when blank.</Field>
@@ -280,8 +281,21 @@ CNAME  _acme-challenge.yourdomain   <shown in the Domains tab>`}</Code>
           <Section id="persistence" title="Persistence">
             <p className="text-[var(--color-muted)]">
               Directories under <span className="mono">persist:</span> live on the NFS-backed volume and
-              survive redeploys and reschedules. A SQLite database at <span className="mono">./data/app.db</span>,
-              for example, persists across deploys when <span className="mono">data</span> is listed.
+              survive redeploys and reschedules. Uploads and other plain files are a good fit.
+            </p>
+            <p className="text-[var(--color-muted)] mt-3">
+              <b className="text-[var(--color-fg)]">Do not keep a SQLite database on NFS.</b> SQLite needs file
+              locks that NFS does not reliably give. After a short network fault an open database can fail with
+              {" "}<span className="mono">disk I/O error</span> until the app restarts. List its directory under
+              {" "}<span className="mono">persist_local:</span> instead, and turn on <b>Pin to node</b> in Settings:
+            </p>
+            <Code label=".paas/app.yaml">{`persist: [uploads]
+persist_local: [data]            # on the pinned node's own disk`}</Code>
+            <p className="text-[var(--color-muted)] mt-3">
+              That data lives on one disk. koyracloud does not back it up, and the app is down while its node is
+              down, so copy it somewhere else on a schedule. An app that already has files under
+              {" "}<span className="mono">persist:</span> needs them copied first; a deploy that would start empty is
+              refused.
             </p>
           </Section>
 

@@ -357,12 +357,17 @@ def create_app(
     AdminAuth = Depends(current_admin)
     HumanAdminAuth = Depends(current_human_admin)
 
+    def is_owner(obj: App, login: str) -> bool:
+        # GitHub logins ignore case, and an owner who has not signed in yet is
+        # stored the way the admin typed it.
+        return (obj.owner_login or "").lower() == login.lower()
+
     def can_see(obj: App, login: str) -> bool:
         """Owner, admin, or a member (teammate) of the app. A scoped token sees
         the apps on its list and nothing else."""
         if _is_scoped_token(login):
             return login.app_ids is None or obj.id in login.app_ids
-        return (obj.owner_login == login or is_admin(login)
+        return (is_owner(obj, login) or is_admin(login)
                 or any(m.login == login.lower() for m in obj.members))
 
     def visible_apps(s, login: str):
@@ -372,7 +377,8 @@ def create_app(
         if _is_scoped_token(login):
             return q if login.app_ids is None else q.filter(App.id.in_(login.app_ids))
         member_of = s.query(AppMember.app_id).filter(AppMember.login == login.lower())
-        return q.filter(or_(App.owner_login == login, App.id.in_(member_of)))
+        return q.filter(or_(func.lower(App.owner_login) == login.lower(),
+                            App.id.in_(member_of)))
 
     def get_app_or_404(app_id: int, s, login: str, manage: bool = False) -> App:
         obj = s.get(App, app_id)
@@ -381,7 +387,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="app not found")
         # Members operate the app; deleting it or changing who is on it stays
         # with the owner (and admins).
-        if manage and obj.owner_login != login and not is_admin(login):
+        if manage and not is_owner(obj, login) and not is_admin(login):
             raise HTTPException(status_code=403, detail="only the app owner can do that")
         return obj
 
@@ -1351,6 +1357,30 @@ def create_app(
             if not s.query(AppMember).filter_by(app_id=obj.id, login=member.lower()).delete():
                 raise HTTPException(status_code=404, detail="no member with that login")
             s.commit()
+
+    @app.put("/api/apps/{app_id}/owner")
+    def set_owner(app_id: int, body: AllowedUserIn, login: str = HumanAdminAuth):
+        """Hand an app to someone else (#80). The previous owner keeps no access,
+        unless they are an admin or are added as a member."""
+        target = body.login.lower()
+        if not access_allowed(target):
+            raise HTTPException(status_code=422, detail=(
+                f"@{target} cannot sign in here yet. Invite them on the Team page first"))
+        with db.session() as s:
+            obj = get_app_or_404(app_id, s, login, manage=True)
+            # Their own spelling, once they have signed in.
+            target = (s.query(User.github_login).filter(func.lower(User.github_login) == target)
+                      .limit(1).scalar() or target)
+            old = obj.owner_login
+            obj.owner_login = target
+            if obj.notify:
+                obj.notify.owner_login = target
+            s.query(AppMember).filter_by(app_id=obj.id, login=target.lower()).delete()
+            s.commit()
+            # Audit, like a changed repo_url: rare, and the old value is gone.
+            logging.warning("app %s (%s): owner changed by %s: %s -> %s",
+                            obj.id, obj.name, login, old, target)
+        return {"owner_login": target}
 
     @app.get("/api/apps/{app_id}/notify")
     def get_notify(app_id: int, login: str = Auth):

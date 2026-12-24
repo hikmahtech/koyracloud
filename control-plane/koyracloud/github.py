@@ -12,7 +12,7 @@ import datetime as dt
 import logging
 
 import httpx
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlalchemy.exc import OperationalError
 
 from koyracloud import auth
@@ -77,7 +77,7 @@ def user_token(db: Database, crypto: CryptoBox, settings: Settings, login: str,
     if not login:
         return ""
     with db.session() as s:
-        u = s.query(User).filter_by(github_login=login).first()
+        u = s.query(User).filter(func.lower(User.github_login) == login.lower()).first()
         if u is None or not u.github_token_encrypted:
             return ""
         exp = u.github_token_expires_at

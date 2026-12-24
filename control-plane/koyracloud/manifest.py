@@ -128,6 +128,9 @@ class Manifest(_Section):
     spa: bool | None = None
     headers: dict[str, str] = Field(default_factory=dict)
     persist: list[str] = Field(default_factory=list)
+    # Like persist, but on the disk of the node the app is pinned to, not on the
+    # NFS. For SQLite and other files that need real locks (#109).
+    persist_local: list[str] = Field(default_factory=list)
     cpu: str = ""                     # e.g. "0.5"; falls back to the instance default
     memory: str = ""                  # e.g. "256M"; falls back to the instance default
     # Reservations: what swarm sets aside on a node before placing the service,
@@ -177,6 +180,8 @@ class Manifest(_Section):
                 "predeploy is not supported for runtime: go — the distroless "
                 "runner image has no shell to chain commands; do startup work "
                 "(e.g. migrations) from the Go binary itself")
+        if both := set(self.persist) & set(self.persist_local):
+            raise ValueError(f"in both persist and persist_local: {', '.join(sorted(both))}")
         # Worker + cron names share one namespace (they become distinct service
         # names) and must be unique so status/logs/launch are unambiguous.
         names = [w.name for w in self.workers] + [c.name for c in self.cron]
@@ -197,6 +202,14 @@ class Manifest(_Section):
     def _name_valid(cls, v: str) -> str:
         if not v or not all(c.isalnum() or c in "-_" for c in v):
             raise ValueError("name must be non-empty alphanumeric/-/_")
+        return v
+
+    @field_validator("persist_local")
+    @classmethod
+    def _persist_local_dirs(cls, v: list[str]) -> list[str]:
+        for d in v:
+            if not re.fullmatch(r"[A-Za-z0-9_][\w.-]*(/[A-Za-z0-9_][\w.-]*)*", d):
+                raise ValueError(f"persist_local: {d!r} must be a directory inside the app, like data")
         return v
 
     @field_validator("root")

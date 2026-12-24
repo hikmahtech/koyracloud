@@ -148,6 +148,12 @@ def render_stack(
             }
         else:
             service_volumes.append(f"{device}:/app/{d}")
+    # On the pinned node's own disk. The name differs from the NFS volume's: docker
+    # keeps an existing volume of the same name, options and all.
+    for d in manifest.persist_local:
+        vol = f"koyra-{app_name}-{d}-local".replace("/", "-")
+        service_volumes.append(f"{vol}:/app/{d}")
+        named_volumes[vol] = {"driver": "local"}
 
     # Per-app pin (this app is stateful, keep it on its recorded node) takes
     # precedence over the operator-wide app_node pin. A pin wins over the
