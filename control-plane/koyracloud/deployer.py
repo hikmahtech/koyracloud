@@ -24,6 +24,7 @@ from typing import Callable, Iterator
 
 import httpx
 from sqlalchemy import func, text
+from sqlalchemy.exc import OperationalError
 
 from koyracloud import github, redact, redisbus
 from koyracloud.build_hints import detect_log_hints
@@ -32,7 +33,7 @@ from koyracloud.crypto import CryptoBox
 from koyracloud.db import Database
 from koyracloud.docker_ctl import DockerControl, DockerUnavailable
 from koyracloud.dockerfile import ARG_NAME, render_dockerfile
-from koyracloud.healthcheck_preflight import detect_healthcheck_hint
+from koyracloud.healthcheck_preflight import detect_healthcheck_hint, missing_healthcheck_hint
 from koyracloud.manifest import Manifest, parse_manifest
 from koyracloud.models import App, AppAnalytics, AppPin, BuiltImage, CronJob, Deploy
 from koyracloud.notifier import AlertStats
@@ -141,6 +142,18 @@ def git_clone(repo_url: str, ref: str, token: str, dest: Path) -> str:
     return _git(["rev-parse", "HEAD"], dest).stdout.strip()
 
 
+def _retry(write: Callable[[], None], tries: int = 4) -> None:
+    """Run a database write again when the database is locked (#123). Each try
+    already waits out SQLite's busy_timeout, so this gives up after a minute."""
+    for left in reversed(range(tries)):
+        try:
+            return write()
+        except OperationalError:
+            if not left:
+                raise
+            time.sleep(1)
+
+
 class _DeployLog:
     """Batched deploy-log writer (#67): image pushes emit a line storm (one
     "Preparing/Pushing" per layer) and one UPDATE per line made deploys.log the
@@ -148,8 +161,9 @@ class _DeployLog:
     every FLUSH_LINES lines or FLUSH_SECONDS seconds, whichever first. A call
     carrying a status change flushes immediately (building/deploying/live/failed
     must never lag), and _run_deploy flushes the tail on every exit path so a
-    crashed build still shows its last lines. One instance per deploy, owned by
-    that deploy's worker thread — no shared state."""
+    crashed build still shows its last lines. A write that fails never ends the
+    deploy: the lines and the status stay here for the next flush (#123). One
+    instance per deploy, owned by that deploy's worker thread — no shared state."""
 
     FLUSH_LINES = 25
     FLUSH_SECONDS = 1.0
@@ -158,6 +172,7 @@ class _DeployLog:
         self.db = db
         self.deploy_id = deploy_id
         self._buf: list[str] = []
+        self.status: str | None = None      # not written yet
         self._last_flush = time.monotonic()
 
     def emit(self, line: str, status: str | None = None) -> None:
@@ -170,12 +185,21 @@ class _DeployLog:
                 or time.monotonic() - self._last_flush >= self.FLUSH_SECONDS):
             self.flush(status)
 
-    def flush(self, status: str | None = None) -> None:
+    def flush(self, status: str | None = None, last: bool = False) -> None:
+        status = self.status = status or self.status
         if not self._buf and not status:
             return
         chunk = "".join(self._buf)
-        self._buf.clear()
+        try:
+            _retry(lambda: self._write(chunk, status), tries=4 if status or last else 1)
+            self._buf.clear()
+            self.status = None
+        except OperationalError as e:
+            print(f"[koyra] deploy #{self.deploy_id}: log not written yet: {e.orig}",
+                  file=sys.stderr)
         self._last_flush = time.monotonic()
+
+    def _write(self, chunk: str, status: str | None) -> None:
         # Atomic single-statement UPDATE (no prior SELECT): a read-then-write
         # in one transaction can hit SQLite's WAL read->write upgrade deadlock
         # (SQLITE_BUSY_SNAPSHOT, which busy_timeout does NOT retry) when a
@@ -544,6 +568,17 @@ class Deployer:
             pinned = app.pin is not None
             pin_node = app.pin.node if app.pin else ""
 
+        def execute(*statements: tuple[str, dict]) -> None:
+            with db.session() as s:
+                for sql, values in statements:
+                    s.execute(text(sql), values)
+                s.commit()
+
+        def remember_image(tag: str) -> None:
+            with db.session() as s:
+                s.add(BuiltImage(app_id=app_id, tag=tag))
+                s.commit()
+
         dlog = _DeployLog(db, deploy_id)
         emit = dlog.emit
 
@@ -584,10 +619,8 @@ class Deployer:
                     emit("[koyra] clone with your GitHub token failed; "
                          "retrying with the platform token")
                     shutil.rmtree(dest, ignore_errors=True)
-            with db.session() as s:
-                s.execute(text('UPDATE deploys SET "commit" = :c WHERE id = :i'),
-                          {"c": commit, "i": deploy_id})
-                s.commit()
+            _retry(lambda: execute(
+                ('UPDATE deploys SET "commit" = :c WHERE id = :i', {"c": commit, "i": deploy_id})))
             emit(f"[koyra] checked out {commit[:12]}")
 
             manifest, synthesized = resolve_manifest(dest, app_name, manifest_path or "")
@@ -662,7 +695,10 @@ class Deployer:
                 dockerfile = ".koyra.Dockerfile"
                 (build_ctx / dockerfile).write_text(
                     render_dockerfile(manifest, self.settings.runtime_image, build_args))
+                dockerfile_text = ""
                 emit("[koyra] building image (generated Dockerfile)", "building")
+            if warning := missing_healthcheck_hint(manifest, dockerfile_text):
+                emit(f"[koyra] Warning: {warning}")
 
             base = f"{self.settings.registry}/koyra-app-{app_name}"
             # The image identity is the commit AND a hash of the build-args
@@ -705,9 +741,7 @@ class Deployer:
                 for line in self.docker.image_push(f"{base}:latest"):
                     build_log_lines.append(line)
                     emit(line)
-                with db.session() as s:
-                    s.add(BuiltImage(app_id=app_id, tag=image))
-                    s.commit()
+                _retry(lambda: remember_image(image))
 
             # Ensure each persist dir exists on the NFS so its volume's device
             # path resolves (the control plane has the NFS base mounted).
@@ -727,7 +761,7 @@ class Deployer:
                      f"(namespace keys/channels as `{app_name}:`)")
 
             # Mirror manifest cron jobs into the DB for the scheduler.
-            self._sync_cron_jobs(db, app_id, manifest)
+            _retry(lambda: self._sync_cron_jobs(db, app_id, manifest))
             if manifest.cron:
                 emit(f"[koyra] {len(manifest.cron)} cron job(s) scheduled (UTC)")
             if manifest.workers:
@@ -739,7 +773,7 @@ class Deployer:
             if pinned and not pin_node:
                 pin_node = self._service_node(app_name)
                 if pin_node:
-                    self._save_pin_node(db, app_id, pin_node)
+                    _retry(lambda: self._save_pin_node(db, app_id, pin_node))
                     emit(f"[koyra] pinned to node {pin_node}")
 
             stack = render_stack(
@@ -776,14 +810,14 @@ class Deployer:
             # replaces the running container — so demote any prior live row for
             # this app in the same transaction that marks this one live.
             dlog.flush()   # buffered lines must land before "deploy complete"
-            with db.session() as s:
-                s.execute(text("UPDATE deploys SET status = 'superseded' "
-                               "WHERE app_id = :a AND status = 'live' AND id != :i"),
-                          {"a": app_id, "i": deploy_id})
-                s.execute(text("UPDATE deploys SET log = COALESCE(log, '') || :l, "
-                               "status = 'live' WHERE id = :i"),
-                          {"l": "[koyra] deploy complete — live\n", "i": deploy_id})
-                s.commit()
+            dlog.status = None      # an older status must not replace "live"
+            _retry(lambda: execute(
+                ("UPDATE deploys SET status = 'superseded' "
+                 "WHERE app_id = :a AND status = 'live' AND id != :i",
+                 {"a": app_id, "i": deploy_id}),
+                ("UPDATE deploys SET log = COALESCE(log, '') || :l, "
+                 "status = 'live' WHERE id = :i",
+                 {"l": "[koyra] deploy complete — live\n", "i": deploy_id})))
             # Brand-new pinned app: record the node swarm just placed it on, so
             # future deploys carry the constraint. Swarm assigns the node at
             # schedule time (before the container is up), but `service ps` can lag
@@ -795,7 +829,7 @@ class Deployer:
                         break
                     time.sleep(1.0)
                 if pin_node:
-                    self._save_pin_node(db, app_id, pin_node)
+                    _retry(lambda: self._save_pin_node(db, app_id, pin_node))
                     emit(f"[koyra] pinned to node {pin_node} (recorded for future deploys)")
             self._fire(app_id, "deploy_live", "", hosts[0] if hosts else "")
         except Exception as exc:  # noqa: BLE001 — surface a scrubbed error
@@ -822,10 +856,9 @@ class Deployer:
                 emit(self._post_failure_webhook(
                     db, deploy_id, manifest.notify.on_failure, app_name, msg))
         finally:
-            dlog.flush()   # tail of the log (e.g. failure hints past the last status)
+            dlog.flush(last=True)   # tail of the log (e.g. failure hints past the last status)
             if dest is not None:
                 shutil.rmtree(dest, ignore_errors=True)   # free the local build dir
-            with db.session() as s:
-                s.execute(text("UPDATE deploys SET finished_at = :t WHERE id = :i"),
-                          {"t": dt.datetime.now(dt.timezone.utc), "i": deploy_id})
-                s.commit()
+            _retry(lambda: execute(
+                ("UPDATE deploys SET finished_at = :t WHERE id = :i",
+                 {"t": dt.datetime.now(dt.timezone.utc), "i": deploy_id})))

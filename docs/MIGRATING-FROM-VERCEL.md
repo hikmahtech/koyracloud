@@ -122,13 +122,16 @@ port: 3000
 secrets: [AUTH_SECRET, DATABASE_URL, RAZORPAY_KEY_SECRET]   # names only
 ```
 
-### Do NOT set `healthcheck:` on an own-Dockerfile (node:alpine) app
+### Own Dockerfile (node:alpine): use `HEALTHCHECK`, not `healthcheck:`
 
 koyracloud renders the healthcheck as a `python3 -c …` command (python3 ships in
 its *generated* runtime image). A `node:alpine` image has no python3, so the
 healthcheck always fails and swarm kills the container — the app starts fine,
 then dies. Symptom: service `0/1`, task state `Complete`, logs show the app
-"Ready" then nothing. Omit `healthcheck:`; process liveness is enough.
+"Ready" then nothing. Omit `healthcheck:` and put a `HEALTHCHECK` line in the
+Dockerfile instead. Without either, each redeploy can cause a short outage. The
+line to copy is in [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md), under "502 or 504
+for some seconds after each deploy".
 
 ### Monorepo subdirectory apps: `root:`
 
@@ -305,7 +308,7 @@ the SaaS registration; the customer zone's Universal SSL provides the cert.
 - [ ] Strategy chosen (static vs SSR) from an actual repo audit
 - [ ] `next.config`: `output` set (+ `trailingSlash`/`images.unoptimized` if static)
 - [ ] Dockerfile: right pnpm/node, `HOSTNAME=0.0.0.0`, `ARG`s for every `NEXT_PUBLIC_*`
-- [ ] `.paas/app.yaml`: no `healthcheck` on node:alpine; `root:` if a subdir; secret **names** only
+- [ ] `.paas/app.yaml`: no `healthcheck` on node:alpine (`HEALTHCHECK` in the Dockerfile); `root:` if a subdir; secret **names** only
 - [ ] Local `docker build` + smoke test pass (env unquoted; `/api/inngest`=401 ok)
 - [ ] App live + verified on the free koyracloud URL
 - [ ] Apex strategy chosen; host-redirects replicated + **verified no www/apex loop**

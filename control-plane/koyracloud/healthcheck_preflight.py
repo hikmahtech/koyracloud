@@ -54,3 +54,22 @@ def detect_healthcheck_hint(manifest: Manifest, dockerfile_text: str) -> str | N
             "inside the container, so swarm will start it, then kill it once "
             "the healthcheck fails. Drop `healthcheck:`, or install python3 "
             "in the final stage (see docs/MIGRATING-FROM-VERCEL.md).")
+
+
+_HEALTHCHECK_RE = re.compile(r"^\s*HEALTHCHECK\s+(?!NONE\b)", re.IGNORECASE | re.MULTILINE)
+
+
+def missing_healthcheck_hint(manifest: Manifest, dockerfile_text: str = "") -> str | None:
+    """Without a health check, swarm takes a new copy as ready when its process
+    starts, and stops the old one. Until the app listens, visitors get an error
+    and the deploy already says "live" (#144)."""
+    if manifest.healthcheck or manifest.runtime == "go":    # go: no probe can run in its image
+        return None
+    stages = list(_FROM_RE.finditer(dockerfile_text))
+    if _HEALTHCHECK_RE.search(dockerfile_text[stages[-1].start():] if stages else dockerfile_text):
+        return None
+    fix = ("a HEALTHCHECK line to the Dockerfile" if manifest.uses_dockerfile
+           else "`healthcheck: /` (or another path that answers 200) to the manifest")
+    return ("this app has no health check, so a redeploy can cause a short outage: the old copy "
+            f"stops before the new one is ready to answer. Add {fix}. "
+            "See docs/TROUBLESHOOTING.md.")
