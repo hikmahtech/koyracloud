@@ -994,7 +994,7 @@ def test_persist_local_needs_a_known_node(env, tmp_path, monkeypatch):
     assert (status, stack) == ("failed", None) and "Pin to node" in log
     monkeypatch.setattr(Deployer, "_service_node", lambda self, name: "")   # new, or docker is down
     status, log, stack = _local_deploy(env, tmp_path, _local_app(env, "lp3", pin=""))
-    assert (status, stack) == ("failed", None) and "has none yet" in log
+    assert (status, stack) == ("failed", None) and "cannot tell where" in log
 
 
 def test_persist_local_stays_with_its_data(env, tmp_path, monkeypatch):
@@ -1031,7 +1031,14 @@ def test_data_on_a_node_is_never_dropped_by_a_deploy(client, env, tmp_path):
     for dirs in ("persist: [data]\n", "persist: [data/db]\n", "persist_local: [other]\n", ""):
         status, log, stack = _local_deploy(env, tmp_path, app_id, dirs)
         assert (status, stack) == ("failed", None) and "press Forget" in log, dirs
+    token = client.post("/api/tokens", json={"name": "ci", "scope": "admin"}).json()["token"]
+    assert client.delete(f"/api/apps/{app_id}/local-data",
+                         headers={"Authorization": f"Bearer {token}"}).status_code == 403
+    with env["deployer"].exclusive(app_id):
+        assert client.delete(f"/api/apps/{app_id}/local-data").status_code == 409
     assert client.delete(f"/api/apps/{app_id}/local-data").status_code == 204
+    with env["db"].session() as s:
+        assert s.get(AppPin, app_id).node == ""   # may start on another node now
     assert client.delete(f"/api/apps/{app_id}/local-data").status_code == 404
     assert _local_deploy(env, tmp_path, app_id, "persist: [data]\n")[0] == "live"
 

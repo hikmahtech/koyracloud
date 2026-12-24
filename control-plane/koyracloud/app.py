@@ -1392,16 +1392,28 @@ def create_app(
     @app.delete("/api/apps/{app_id}/local-data", status_code=204)
     def forget_local_data(app_id: int, login: str = Auth):
         """Let the app be deployed without its persist_local files (#109). The files
-        stay on the node; only the record that protects them goes."""
+        stay on the node; the record that protects them goes, and the pin's node with
+        it, so that the app can start elsewhere."""
+        if login.startswith(auth.TOKEN_IDENTITY_PREFIX):
+            raise HTTPException(status_code=403, detail="sign in to do that")
         with db.session() as s:
-            obj = get_app_or_404(app_id, s, login, manage=True)
-            rec = s.get(AppLocalData, app_id)
-            if rec is None:
-                raise HTTPException(status_code=404, detail="this app has no data on a node")
-            logging.warning("app %s (%s): local data on %s (%s) forgotten by %s",
-                            obj.id, obj.name, rec.node, rec.dirs, login)
-            s.delete(rec)
-            s.commit()
+            get_app_or_404(app_id, s, login, manage=True)
+        # Under the deploy lock: a running deploy would write the record again.
+        with deployer.exclusive(app_id) as free:
+            if not free:
+                raise HTTPException(status_code=409, detail=(
+                    "a deploy of this app is running. Wait for it to end, then try again"))
+            with db.session() as s:
+                obj = get_app_or_404(app_id, s, login, manage=True)
+                rec = s.get(AppLocalData, app_id)
+                if rec is None:
+                    raise HTTPException(status_code=404, detail="this app has no data on a node")
+                logging.warning("app %s (%s): local data on %s (%s) forgotten by %s",
+                                obj.id, obj.name, rec.node, rec.dirs, login)
+                s.delete(rec)
+                if obj.pin:
+                    obj.pin.node = ""
+                s.commit()
 
     @app.get("/api/apps/{app_id}/notify")
     def get_notify(app_id: int, login: str = Auth):

@@ -293,7 +293,8 @@ CNAME  _acme-challenge.yourdomain   <shown in the Domains tab>`}</Code>
 persist_local: [data]            # on the pinned node's own disk`}</Code>
             <p className="text-[var(--color-muted)] mt-3">
               That data lives on one disk. koyracloud does not back it up, and the app is down while its node is
-              down, so copy it somewhere else on a schedule. The app needs a recorded node, so deploy
+              down, so copy it somewhere else on a schedule, from a
+              worker or on the node: a cron job does not see these files. The app needs a recorded node, so deploy
               a new app once with <b>Pin to node</b> on before you add the key. A deploy that would start without
               existing data is refused, and its log prints the command that copies the files.
             </p>

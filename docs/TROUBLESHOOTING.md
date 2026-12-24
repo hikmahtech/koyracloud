@@ -160,9 +160,17 @@ back that disk up, so plan a copy of your own. It needs an instance with an NFS 
 6. Deploy again. This also starts the app.
 
 koyracloud remembers the node. It refuses a later deploy that would start the app without these files:
-on another node, from an older commit, or with the key removed. To move the data back to the NFS or
-to another node, stop the app, copy the files yourself, and press **Forget** in the app's Settings.
-Do the same if the node is lost and you have restored your own backup.
+on another node, from an older commit, or with the key removed. To move the data back to the NFS:
+
+1. Stop the app and copy the files from the volume to `<KOYRA_NFS_BASE>/<app>/<directory>`. If the node
+   is lost, put your own backup there.
+2. Press **Forget** in the app's Settings.
+3. Move the directory back to `persist:` and deploy.
+
+To change the node, do this first, and then move the data again from there.
+
+Cron jobs run in a container of their own and see neither `persist:` nor `persist_local:` files. A cron
+job that backs up the directory would save an empty one, so do that in a worker or on the node.
 
 Deleting an app leaves its volume (`koyra-<app>_koyra-local-…`) on the node. Remove it there with
 `docker volume rm` when you no longer need the data.

@@ -573,8 +573,10 @@ class Deployer:
         node = (pin_node or home or self._service_node(app_name)) if pinned else self.settings.app_node
         if not node:
             raise RuntimeError(
-                f"persist_local: {dirs} needs a node, and this app has none yet. Deploy it once "
-                "without persist_local and with \"Pin to node\" on, then add persist_local.")
+                f"persist_local: {dirs} needs a node, and koyracloud cannot tell where this app "
+                "runs. If it is stopped, start it and deploy again. If it is new, deploy it once "
+                "without persist_local and with \"Pin to node\" on. A directory that already has "
+                "files must stay under persist for that deploy.")
         if home and node != home:
             raise RuntimeError(
                 f"persist_local: {', '.join(held)} is on the disk of node {home}, but this deploy "
