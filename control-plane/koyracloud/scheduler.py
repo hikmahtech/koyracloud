@@ -74,8 +74,9 @@ def _job_container(cron_job_id: int, run_id: int) -> str:
     return f"koyra-cron-{cron_job_id}-{run_id}"
 
 
-# on_event(app_id, event, detail, topic)
-OnEvent = Callable[[int, str, str, str], None]
+# on_event(app_id, event, detail, topic). False: there is nowhere to send it.
+OnEvent = Callable[[int, str, str, str], "bool | None"]
+_report_lock = threading.Lock()
 
 
 def report_change(db: Database, cron_job_id: int, on_event: OnEvent | None) -> None:
@@ -83,28 +84,27 @@ def report_change(db: Database, cron_job_id: int, on_event: OnEvent | None) -> N
     the change: a job that runs each minute must not send an email each minute.
 
     What was last said is stored on the job. Comparing with the run before would
-    go wrong when runs overlap, and would never make up for a missed alert."""
+    go wrong when runs overlap, and would never make up for a missed alert. The
+    mark is set after the alert has started, so an alert that cannot start goes
+    out with the next run. One at a time, so two runs that end together agree
+    (there is one control plane)."""
     if on_event is None:
         return
     try:
-        with db.session() as s:
+        with _report_lock, db.session() as s:
             job = s.get(CronJob, cron_job_id)
             run = (s.query(CronRun).filter(CronRun.cron_job_id == cron_job_id,
                                            CronRun.status.in_(("success", "failed")))
                    .order_by(CronRun.id.desc()).first())
-            if job is None or run is None:
+            if job is None or run is None or (run.status == "failed") == job.alerted:
                 return
-            app_id, name, code, failed = job.app_id, job.name, run.exit_code, run.status == "failed"
-        with db.session() as s:   # one statement, so two runs cannot both report it
-            changed = (s.query(CronJob)
-                       .filter(CronJob.id == cron_job_id, CronJob.alerted.is_(not failed))
-                       .update({"alerted": failed}, synchronize_session=False))
-            s.commit()
-        if not changed:
-            return
-        why = f" (exit code {code})" if code is not None else " (did not finish)"
-        on_event(app_id, "cron_failed" if failed else "cron_recovered",
-                 name + (why if failed else ""), f"cron:{name}")
+            failed = run.status == "failed"
+            why = f" (exit code {run.exit_code})" if run.exit_code is not None else " (did not finish)"
+            sent = on_event(job.app_id, "cron_failed" if failed else "cron_recovered",
+                            job.name + (why if failed else ""), f"cron:{job.name}")
+            if sent is not False:
+                job.alerted = failed
+                s.commit()
     except Exception as e:  # noqa: BLE001 - the run is recorded; the next one reports
         print(f"[koyra:cron] job {cron_job_id}: could not send its alert: {e}", flush=True)
 

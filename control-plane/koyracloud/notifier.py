@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 import uuid
-from typing import Callable
+from dataclasses import dataclass
 
 import httpx
 
@@ -57,6 +57,13 @@ def render_event(event: str, app_name: str, detail: str = "", host: str = "") ->
     return table.get(event, (f"{app_name}: {event}", _wrap(html.escape(event), name_e)))
 
 
+@dataclass(frozen=True)
+class Alert:
+    app_id: int
+    topic: str
+    order: int   # a later alert has a higher number
+
+
 class AlertStats:
     """Alerts that did not arrive, since the control plane started. An alert that
     fails unseen looks the same as nothing being wrong (#97)."""
@@ -64,25 +71,31 @@ class AlertStats:
     def __init__(self):
         self._lock = threading.Lock()
         self.failed = {"email": 0, "webhook": 0}
-        # App id -> why its newest email failed. Kept per app: one person's bad
-        # address says nothing about another person's alerts.
-        self.email_errors: dict[int, str] = {}
-        self._newest: dict[tuple, object] = {}
+        self._last = 0
+        self._newest: dict[tuple[int, str], Alert] = {}
+        self._result: dict[int, tuple[int, str]] = {}   # app id -> (order, error)
 
-    def record(self, channel: str, error: str, app_id: int | None = None) -> None:
+    def begin(self, app_id: int, topic: str) -> Alert:
+        with self._lock:
+            self._last += 1
+            alert = self._newest[app_id, topic] = Alert(app_id, topic, self._last)
+            return alert
+
+    def is_newest(self, alert: Alert) -> bool:
+        return self._newest.get((alert.app_id, alert.topic)) is alert
+
+    def record(self, channel: str, error: str, alert: Alert | None = None) -> None:
         with self._lock:
             if error:
                 self.failed[channel] += 1
-            if channel == "email" and app_id is not None:
-                self.email_errors[app_id] = error
+            # Retries end out of order: an older alert must not hide a newer result.
+            if alert and alert.order > self._result.get(alert.app_id, (0, ""))[0]:
+                self._result[alert.app_id] = (alert.order, error)
 
-    def begin(self, app_id: int, topic: str) -> Callable[[], bool]:
-        """Start an alert. The result says whether it is still the newest on its
-        topic: a retry must not say "down" after "recovered" has been sent."""
-        mine = object()
-        with self._lock:
-            self._newest[app_id, topic] = mine
-        return lambda: self._newest.get((app_id, topic)) is mine
+    def email_error(self, app_id: int) -> str:
+        """Why this app's newest email failed; "" if it was sent. Kept per app: one
+        person's bad address says nothing about another person's alerts."""
+        return self._result.get(app_id, (0, ""))[1]
 
 
 def _attempt(settings: Settings, payload: dict, client: httpx.Client, key: str) -> tuple[str, bool]:
@@ -106,11 +119,11 @@ def _attempt(settings: Settings, payload: dict, client: httpx.Client, key: str) 
 
 def send_email(settings: Settings, to: str, subject: str, html: str,
                client: httpx.Client | None = None, stats: AlertStats | None = None,
-               retry_after: tuple[float, ...] = (), app_id: int | None = None,
-               is_newest: Callable[[], bool] = lambda: True) -> bool:
+               retry_after: tuple[float, ...] = (), alert: Alert | None = None) -> bool:
     """Send via Resend. Returns False (no-op) if not configured or no recipient.
     ``retry_after`` holds the seconds to wait before each further try; use it off
-    the request thread only. A retry is dropped once ``is_newest`` says no."""
+    the request thread only. A retry is dropped once a newer alert replaces
+    ``alert``: "down" must not arrive after "recovered"."""
     if not settings.resend_api_key or not to:
         return False
     owns = client is None
@@ -123,13 +136,13 @@ def send_email(settings: Settings, to: str, subject: str, html: str,
             if not error or not again or wait is None:
                 break
             time.sleep(wait)
-            if not is_newest():
+            if stats and alert and not stats.is_newest(alert):
                 break
     finally:
         if owns:
             client.close()
     if stats is not None:
-        stats.record("email", error, app_id)
+        stats.record("email", error, alert)
     return not error
 
 
@@ -139,8 +152,7 @@ RETRY_AFTER = (10, 60, 300)
 
 def notify(settings: Settings, to: str, event: str, app_name: str,
            detail: str = "", host: str = "", client: httpx.Client | None = None,
-           stats: AlertStats | None = None, app_id: int | None = None,
-           is_newest: Callable[[], bool] = lambda: True) -> bool:
+           stats: AlertStats | None = None, alert: Alert | None = None) -> bool:
     subject, html = render_event(event, app_name, detail, host)
     return send_email(settings, to, subject, html, client=client, stats=stats,
-                      retry_after=RETRY_AFTER, app_id=app_id, is_newest=is_newest)
+                      retry_after=RETRY_AFTER, alert=alert)

@@ -1599,12 +1599,13 @@ class _Resend:
 def test_failed_email_is_logged_counted_and_cleared(caplog):
     from koyracloud import notifier
     s, stats = Settings(resend_api_key="re_test"), notifier.AlertStats()
-    send = lambda c, **k: notifier.send_email(s, "to@x.com", "s", "b", client=c, stats=stats, app_id=7, **k)  # noqa: E731
+    send = lambda c, **k: notifier.send_email(s, "to@x.com", "s", "b", client=c, stats=stats, alert=stats.begin(7, "x"), **k)  # noqa: E731
     assert send(_Resend(403)) is False
-    assert stats.failed["email"] == 1 and stats.email_errors == {7: "Resend answered 403"}
+    assert stats.failed["email"] == 1 and stats.email_error(7) == "Resend answered 403"
+    assert stats.email_error(8) == ""
     assert "403: the reason" in caplog.text and "re_test" not in caplog.text
     assert send(_Resend(200)) is True
-    assert stats.failed["email"] == 1 and stats.email_errors == {7: ""}
+    assert stats.failed["email"] == 1 and stats.email_error(7) == ""
 
 
 def test_email_is_retried_only_when_that_can_help(monkeypatch):
@@ -1634,9 +1635,18 @@ def test_an_older_alert_is_not_retried_after_a_newer_one(monkeypatch):
     other = stats.begin(7, "cron:nightly")
     monkeypatch.setattr(notifier.time, "sleep", lambda _: stats.begin(7, "uptime"))   # recovered
     c = _Resend(503, 200)
-    assert notifier.notify(s, "to@x.com", "down", "app", client=c, stats=stats, app_id=7,
-                           is_newest=down) is False
-    assert c.calls == 1 and other()
+    assert notifier.notify(s, "to@x.com", "down", "app", client=c, stats=stats,
+                           alert=down) is False
+    assert c.calls == 1 and stats.is_newest(other)
+
+
+def test_an_older_alert_does_not_hide_a_newer_result():
+    from koyracloud import notifier
+    stats = notifier.AlertStats()
+    old, new = stats.begin(7, "deploy"), stats.begin(7, "uptime")
+    stats.record("email", "", new)
+    stats.record("email", "Resend answered 503", old)
+    assert stats.email_error(7) == "" and stats.failed["email"] == 1
 
 
 def test_cron_emails():

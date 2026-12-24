@@ -43,6 +43,7 @@ import re as _re
 WEB_DIST = Path(os.environ.get(
     "KOYRA_WEB_DIST", str(Path(__file__).resolve().parents[2] / "web" / "dist")))
 TERMINAL = {"live", "failed", "rolled_back", "superseded"}
+SSE_END_GRACE = 15.0           # how long that stream waits for the lines after the final status
 SSE_KEEPALIVE_SECONDS = 15.0   # idle time before the deploy log stream sends a comment
 # A label nobody creates, so ``<probe>.<zone>`` resolves through the zone's
 # wildcard record: the edge IPs every proxied host in that zone shares.
@@ -157,26 +158,28 @@ def create_app(
         else:
             scheduler.launch(*args, on_event=notify_event)
 
-    def notify_event(app_id: int, event: str, detail: str = "", topic: str = "deploy") -> None:
+    def notify_event(app_id: int, event: str, detail: str = "", topic: str = "deploy") -> bool:
         """Resolve recipient + app info and send an email (fire-and-forget). A
-        newer alert on the same ``topic`` cancels the retries of an older one."""
+        newer alert on the same ``topic`` cancels the retries of an older one.
+        Returns False when there is nowhere to send it."""
         with db.session() as s:
             obj = s.get(App, app_id)
             if obj is None:
-                return
+                return False
             n = obj.notify
             to = (n.notify_email if n and n.notify_email else "") or settings.default_notify_email
             name = obj.name
             primary = next((d for d in obj.domains if d.is_primary), None) \
                 or (obj.domains[0] if obj.domains else None)
             host = primary.host if primary else ""
-        if not to:
-            return
+        if not to or not settings.resend_api_key:
+            return False
         threading.Thread(target=notifier.notify,
                          args=(settings, to, event, name, detail, host),
-                         kwargs={"stats": deployer.alerts, "app_id": app_id,
-                                 "is_newest": deployer.alerts.begin(app_id, topic)},
+                         kwargs={"stats": deployer.alerts,
+                                 "alert": deployer.alerts.begin(app_id, topic)},
                          daemon=True).start()
+        return True
 
     if deployer.on_event is None:
         deployer.on_event = lambda aid, ev, detail, host: notify_event(aid, ev, detail)
@@ -1278,7 +1281,7 @@ def create_app(
                     "notify_email": n.notify_email if n else "",
                     "email_configured": bool(settings.resend_api_key),
                     # Why this app's newest email failed; "" if it was sent.
-                    "email_error": deployer.alerts.email_errors.get(app_id, "")}
+                    "email_error": deployer.alerts.email_error(app_id)}
 
     @app.put("/api/apps/{app_id}/notify", status_code=204)
     def set_notify(app_id: int, body: NotifyIn, login: str = Auth):
@@ -1434,18 +1437,24 @@ def create_app(
         def gen():
             sent = 0
             last = time.monotonic()
+            first, ended = True, None   # ended: when this stream saw the final status
             while True:
                 with db.session() as s:
                     d = s.get(Deploy, deploy_id)
                     if d is None:
                         return
-                    log, status = d.log or "", d.status
+                    log, status, finished = d.log or "", d.status, d.finished_at
                 if len(log) > sent:
                     for line in redacted(log[sent:]).splitlines():
                         yield f"data: {line}\n\n"
                     sent = len(log)
                     last = time.monotonic()
-                if status in TERMINAL:
+                if status in TERMINAL and ended is None:
+                    ended = float("-inf") if first else time.monotonic()
+                first = False
+                # The last lines (hints, the webhook's result) come after the
+                # final status, so wait for the deploy to finish writing.
+                if ended is not None and (finished or time.monotonic() - ended > SSE_END_GRACE):
                     yield f"event: done\ndata: {status}\n\n"
                     return
                 # A quiet step (pip install, the converge wait) sends nothing,

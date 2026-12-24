@@ -369,6 +369,15 @@ def test_missed_cron_alert_goes_out_with_the_next_run(env, monkeypatch, capsys):
     assert seen == ["cron_failed"]
 
 
+def test_cron_alert_waits_for_an_address(env):
+    jid = _add_cron(env["db"], _make_app(env["db"], live=True))
+    env["docker"].job_exit = 1
+    args, seen = (env["db"], env["docker"], env["settings"], env["crypto"], jid), []
+    scheduler.launch(*args, on_event=lambda *a: False)      # nowhere to send it
+    scheduler.launch(*args, on_event=lambda *a: seen.append(a[1]))
+    assert seen == ["cron_failed"]
+
+
 def _locked_after(db, good):
     """db.session, but every call after the first ``good`` ones fails."""
     real, calls = db.session, []
@@ -381,7 +390,7 @@ def _locked_after(db, good):
     return session
 
 
-def test_webhook_result_is_written_before_the_final_status(env, monkeypatch):
+def test_deploy_reads_failed_while_the_webhook_goes_out(env, monkeypatch):
     import koyracloud.deployer as dep_mod
     app_id = _make_app(env["db"])
     did = _mk_deploy(env["db"], app_id)
@@ -395,9 +404,7 @@ def test_webhook_result_is_written_before_the_final_status(env, monkeypatch):
     Deployer(settings=env["settings"], docker=_CrashingDocker(), crypto=env["crypto"],
              cloner=make_fake_cloner(NOTIFY_MANIFEST),
              redis_admin=env["redis_admin"]).run_deploy(env["db"], did)
-    assert len(during) == 1 and during[0] != "failed"
-    with env["db"].session() as s:
-        assert s.get(Deploy, did).status == "failed"
+    assert during == ["failed"]     # the receiver may look it up; a restart must not redeploy it
 
 
 def test_interrupted_cron_run_alerts(env):
