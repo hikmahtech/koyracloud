@@ -448,7 +448,7 @@ class Deployer:
                 if str(e) not in emitted:
                     emitted.add(str(e))
                     emit(f"[koyra] {e}; still waiting")
-                return {}
+                return {"unknown": str(e)}
 
         while True:
             still = []
@@ -486,6 +486,9 @@ class Deployer:
             if time.monotonic() >= deadline:
                 svc = still[0]
                 st = status(svc)
+                if st.get("unknown"):
+                    raise RuntimeError(
+                        f"cannot tell whether {svc} started: {st['unknown']}. It may be running")
                 detail = last_err.get(svc) or (
                     "no task error reported — check the service logs (task "
                     f"state: {(st.get('tasks') or [{}])[0].get('state', 'not scheduled')})")

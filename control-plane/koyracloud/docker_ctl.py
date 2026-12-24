@@ -25,6 +25,10 @@ class DockerUnavailable(RuntimeError):
     runs", which is what an empty answer means (#91)."""
 
 
+class DockerTimeout(DockerUnavailable):
+    """Docker is there, but too slow."""
+
+
 LOG_CUT_NOTICE = "[koyra] log cut: only the newest part is shown\n"
 
 
@@ -70,7 +74,8 @@ class DockerControl(Protocol):
         tasks swarm already gave up on)."""
 
     def ping(self) -> None:
-        """Raises ``DockerUnavailable`` when the daemon does not answer."""
+        """Raises ``DockerUnavailable`` when docker cannot be used: no CLI, no
+        socket, no permission. A daemon that is only slow is no error."""
 
     def services_overview(self) -> dict:
         """One-shot {service_name: {running, desired}} for all services."""
@@ -187,7 +192,9 @@ class CLIDockerControl:
         does not exist; any other failure raises ``DockerUnavailable``."""
         try:
             r = subprocess.run([*self._base, *args], capture_output=True, text=True, timeout=15)
-        except (subprocess.TimeoutExpired, OSError) as e:
+        except subprocess.TimeoutExpired:
+            raise DockerTimeout("docker did not answer in 15 s") from None
+        except OSError as e:
             raise DockerUnavailable(f"docker did not answer ({type(e).__name__})") from None
         if r.returncode == 0:
             return r.stdout or ""
@@ -197,7 +204,10 @@ class CLIDockerControl:
         raise DockerUnavailable(f"docker did not answer: {err[-300:] or f'exit {r.returncode}'}")
 
     def ping(self) -> None:
-        self._ask("version", "--format", "{{.Server.Version}}")
+        try:
+            self._ask("version", "--format", "{{.Server.Version}}")
+        except DockerTimeout:
+            pass
 
     def service_status(self, service: str) -> dict:
         gone = {"exists": False, "running": 0, "desired": 0, "tasks": [],

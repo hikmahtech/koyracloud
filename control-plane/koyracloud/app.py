@@ -435,37 +435,35 @@ def create_app(
         return a
 
     # ----- health / auth routes ------------------------------------------
-    # Docker must have answered once since the start. That stops a rollout to a
-    # version that cannot use it. It is not asked again: swarm restarts a task that
-    # fails its health check, and a restart does not make a slow docker faster.
-    docker_seen = threading.Event()
+    # The database and docker must have worked once since the start. That stops a
+    # rollout to a version that cannot use them. They are not asked again: swarm
+    # kills a task that fails its health check, with the deploys it is running, and
+    # that helps neither a slow docker nor a busy database.
+    ready = threading.Event()
 
-    def _wait_for_docker() -> None:
-        while not docker_seen.is_set():
+    def _wait_until_ready() -> None:
+        while not ready.is_set():
             try:
+                with db.session() as s:
+                    s.query(App.id).first()
                 docker.ping()
-                docker_seen.set()
+                ready.set()
             except Exception as e:  # noqa: BLE001
-                print(f"[koyra] not healthy yet: {e}", flush=True)
+                print(f"[koyra] not ready yet: {type(e).__name__}: {e}", flush=True)
                 if not run_async:
                     return
                 time.sleep(2)
 
     if run_async:
-        threading.Thread(target=_wait_for_docker, daemon=True).start()
+        threading.Thread(target=_wait_until_ready, daemon=True).start()
     else:
-        _wait_for_docker()
+        _wait_until_ready()
 
     @app.get("/api/health")
     def health():
-        try:
-            with db.session() as s:
-                s.query(App.id).first()
-        except Exception as e:  # noqa: BLE001
-            print(f"[koyra] not healthy: cannot read the database: {e}", flush=True)
-            raise HTTPException(status_code=503, detail="cannot read the database") from e
-        if not docker_seen.is_set():
-            raise HTTPException(status_code=503, detail="docker has not answered yet")
+        if not ready.is_set():
+            raise HTTPException(status_code=503, detail=(
+                "not ready: the database or docker has not worked yet. See the log"))
         return {"status": "ok"}
 
     @app.exception_handler(DockerUnavailable)
@@ -684,7 +682,7 @@ def create_app(
         try:
             repos = github.list_repos(token)
         except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"GitHub API error: {exc}") from exc
+            raise HTTPException(status_code=503, detail=f"GitHub API error: {exc}") from exc
         return {**out, "connected": True, "repos": repos}
 
     @app.post("/api/test-email")
@@ -1106,7 +1104,7 @@ def create_app(
                 pass
         except Exception as e:  # noqa: BLE001
             print(f"[koyra] could not remove stack koyra-{name}: {e}", flush=True)
-            raise HTTPException(status_code=502, detail=(
+            raise HTTPException(status_code=503, detail=(
                 "the app was not deleted: docker could not remove its services, so it may "
                 "still be running. Try again")) from e
         with db.session() as s:
@@ -1281,12 +1279,12 @@ def create_app(
             # or while CF was unconfigured) gets registered/adopted here.
             cert = _ensure_cert(s, target)
             if cert is None and cloudflare.configured and not _in_zone(target.host):
-                raise HTTPException(status_code=502, detail=(
+                raise HTTPException(status_code=503, detail=(
                     "Cloudflare did not register this domain. The control plane's log has the reason"))
             if cert is not None and cert.cf_hostname_id:
                 info = cloudflare.get_custom_hostname(cert.cf_hostname_id)
                 if info is None and cloudflare.configured:
-                    raise HTTPException(status_code=502, detail=(
+                    raise HTTPException(status_code=503, detail=(
                         "Cloudflare did not give the state of this domain. Try again later"))
                 if info:
                     cert.ssl_status = info["ssl_status"]

@@ -50,8 +50,9 @@ def test_a_failed_docker_call_is_not_an_empty_answer(monkeypatch):
     def hang(*a, **k):
         raise subprocess.TimeoutExpired("docker", 15)
     monkeypatch.setattr(docker_ctl.subprocess, "run", hang)
-    with pytest.raises(DockerUnavailable, match="TimeoutExpired"):
+    with pytest.raises(DockerUnavailable, match="in 15 s"):
         d.service_status("x")
+    d.ping()       # slow is not broken
 
 
 def test_a_job_that_times_out_keeps_its_error_output(tmp_path):
@@ -96,22 +97,28 @@ def test_a_cron_job_says_that_it_waits_for_a_deploy(client, env, app_id):
 
 
 # ----- health -------------------------------------------------------------------
-def test_health_needs_docker_once_and_the_database_always(env, monkeypatch):
+def test_health_needs_docker_and_the_database_once(env, monkeypatch):
     def start(docker):
         return TestClient(create_app(settings=env["settings"], db=env["db"], docker=docker,
                                      deployer=env["deployer"], run_async=False))
     broken = FakeDocker()
     broken.ping = _down
-    r = start(broken).get("/api/health")
-    assert r.status_code == 503 and "docker" in r.json()["detail"]
+    assert start(broken).get("/api/health").status_code == 503
 
     docker = FakeDocker()
     client = start(docker)
     docker.ping = docker.services_overview = _down    # later trouble must not restart us
-    assert client.get("/api/health").status_code == 200
     monkeypatch.setattr(env["db"], "session", _down)
-    r = client.get("/api/health")
-    assert r.status_code == 503 and "database" in r.json()["detail"]
+    assert client.get("/api/health").status_code == 200
+
+
+def test_a_deploy_that_cannot_see_the_result_says_so(client, env, app_id):
+    env["docker"].service_status = _down
+    object.__setattr__(env["deployer"].settings, "deploy_converge_timeout", 0)
+    did = client.post(f"/api/apps/{app_id}/deploys", json={}).json()["id"]
+    got = client.get(f"/api/deploys/{did}/log").json()
+    assert got["status"] == "failed" and "cannot tell whether" in got["log"]
+    assert "not scheduled" not in got["log"]
 
 
 def test_an_app_without_a_service_is_down(client, env, app_id):
@@ -142,7 +149,7 @@ def test_a_refused_domain_says_so_and_is_logged(client, env, app_id, capsys):
     assert "[koyra:cf] POST /zones/<zone>/custom_hostnames failed: HTTP 403 9109 no SSL scope" in out
     assert "cf-tok" not in out and "zone1" not in out
     r = c.post(f"/api/apps/{app_id}/domains/{d['id']}/verify")
-    assert r.status_code == 502 and "did not register" in r.json()["detail"]
+    assert r.status_code == 503 and "did not register" in r.json()["detail"]
 
 
 def test_a_missing_certificate_record_and_a_failed_check_are_reported(client, env, app_id):
@@ -157,4 +164,4 @@ def test_a_missing_certificate_record_and_a_failed_check_are_reported(client, en
         did = d.id
     got = next(x for x in c.get(f"/api/apps/{app_id}/domains").json() if x["id"] == did)
     assert "certificate is missing" in got["problem"] and len(got["records"]) == 1
-    assert c.post(f"/api/apps/{app_id}/domains/{did}/verify").status_code == 502
+    assert c.post(f"/api/apps/{app_id}/domains/{did}/verify").status_code == 503
