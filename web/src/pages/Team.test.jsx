@@ -15,9 +15,10 @@ vi.mock("../api", () => ({
     events: [{ id: 1, at: "2026-01-01T00:00:00Z", token: "reader", method: "GET",
                route: "/api/apps/{app_id}/env", status: 403, client_ip: "192.0.2.1", reason: "not in scope" }],
   })),
+  setTokenExpiry: vi.fn(() => Promise.resolve({})),
   createApiToken: vi.fn(() => Promise.resolve({ name: "bot", token: "koyra_x" })),
 }));
-import { createApiToken } from "../api";
+import { createApiToken, setTokenExpiry } from "../api";
 import { ApiTokens } from "./Team.jsx";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -54,11 +55,13 @@ describe("API token form", () => {
     expect(createApiToken).toHaveBeenCalledWith({ name: "bot", scope: "admin", expires_in_days: null, app_ids: null });
   });
 
-  it("makes a read token that expires, and does not send an empty app list as every app", async () => {
+  it("makes a read token with an expiry, and does not send an empty app list as every app", async () => {
     await mount();
     fill(field("Token name"), "bot");
     fill(field("Token scope"), "read");
-    expect([...field("Token expiry").options].map((o) => o.value)).toEqual(["7", "30", "90"]);
+    expect([...field("Token expiry").options].map((o) => o.value)).toEqual(["", "7", "30", "90", "365"]);
+    expect(field("Token expiry").value).toBe("");
+    fill(field("Token expiry"), "30");
     check("Only some apps");
     expect(button().disabled).toBe(true);
     check("app-b");
@@ -71,6 +74,22 @@ describe("API token form", () => {
     expect(host.textContent).toContain("ADMIN");
     expect(host.textContent).toContain("1 app only");
     expect(host.textContent).toContain("expired");
+  });
+
+  it("changes the expiry of a token, after asking", async () => {
+    await mount();
+    expect(host.textContent).toContain("no expiry");
+    const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+    fill(field("Change expiry of reader"), "90");
+    expect(setTokenExpiry).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenLastCalledWith(expect.stringContaining("makes it work again"));
+    fill(field("Change expiry of reader"), "90");
+    await tick();
+    expect(setTokenExpiry).toHaveBeenLastCalledWith(2, 90);
+    fill(field("Change expiry of reader"), "");
+    await tick();
+    expect(setTokenExpiry).toHaveBeenLastCalledWith(2, null);
+    ask.mockRestore();
   });
 
   it("shows refused calls", async () => {

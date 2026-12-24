@@ -45,7 +45,7 @@ sudo chmod 755 /usr/local/lib/koyracloud-mcp && sudo chmod 644 /usr/local/lib/ko
 ```
 
 **2. Create the token.** On the Team page, under "API tokens": put the month in the name
-(`mcp-read-2026-12`, names cannot be reused), pick scope `read` and 90 days. Tick "Only some apps" to
+(`mcp-read-2026-12`, names cannot be reused) and pick scope `read`. An expiry is optional. Tick "Only some apps" to
 leave out apps whose logs an AI must not see. Never use an `admin` token: the server refuses to run
 with one.
 
@@ -112,7 +112,8 @@ script that opens the file.
 
 ## Replace or revoke the token
 
-Replace it before it expires. `koyra_whoami` warns in the last 14 days.
+If it has an expiry, `koyra_whoami` warns in the last 14 days. You can change the expiry on the Team
+page and keep the same token. To replace it:
 
 1. Create a new `read` token with a new name.
 2. Save it with the `read -rs` line above, from `~/.config/koyracloud`.

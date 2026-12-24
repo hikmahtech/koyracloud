@@ -428,14 +428,15 @@ def log_result(facts: str, text: object, tail: int, grep: str | None) -> str:
 def whoami(api: Api) -> str:
     me = api.check_token()
     out = (f"token: {field(me, 'login', r'token:[a-z0-9_-]{1,64}')}\nscope: read\n"
-           f"control plane: {api.host}\nexpires: {field(me, 'expires_at', TIME)}")
+           f"control plane: {api.host}\nexpires: "
+           + (field(me, "expires_at", TIME) if me.get("expires_at") else "never"))
     try:
         left = (dt.datetime.fromisoformat(me["expires_at"])
                 - dt.datetime.now(dt.timezone.utc)).days
     except (KeyError, TypeError, ValueError):
         return out
     return out + f"\ndays left: {left}" + (
-        "\nThe token expires soon: tell the owner to replace it." if left < 14 else "")
+        "\nThe token expires soon: tell the owner to extend or replace it." if left < 14 else "")
 
 
 def service_state(api: Api, route: str, **ids: int) -> tuple[object, str]:

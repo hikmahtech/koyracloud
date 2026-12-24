@@ -196,17 +196,22 @@ its sha256 is stored. `current_login` resolves a bearer token to the identity
 the admin who created it is still in `KOYRA_ALLOWED_LOGINS`. A bad, expired or
 revoked token is a 401, even with `KOYRA_DEV_LOGIN` set. Apps a token creates
 are owned by `token:<name>`; names are never reused, revoked tokens included.
-Tokens cannot create, list or revoke tokens, nor invite or remove members
+Tokens cannot create, list, change or revoke tokens, nor invite or remove members
 (only a signed-in admin can), so a leaked token cannot mint a replacement for
 itself or leave behind a login that outlives its revocation. The token is accepted only
 in the header, never in the query string, so it stays out of access logs; the
-control plane logs a token's name on create and revoke, never its value.
+control plane logs a token's name on create, on a change of expiry and on revoke, never its value.
+
+An expiry is optional for every scope: 1 to 3650 days, or none. For a `read` token
+`expires_in_days` must be sent, `null` for none, so that a forgotten field does not mean "never". A signed-in admin can change it later
+on the Team page (`PATCH /api/tokens/{id}` with `expires_in_days`, `null` for none). A new expiry also
+makes an expired token work again; a revoked one stays revoked.
 
 Every token has a **scope**, chosen when it is made (there is no default):
 
 - `admin`: acts as an admin. Tokens made before scopes existed are `admin`
-  tokens and work as before. An expiry is optional.
-- `read`: for monitoring and AI tools. It must expire within 90 days. It can call
+  tokens and work as before.
+- `read`: for monitoring and AI tools. It can call
   only the routes listed in `auth.TOKEN_SCOPES`: the app list and details,
   status, uptime, workers, cron jobs and runs, deploys, and logs. Everything
   else is a 403, whether it is a read or a write.

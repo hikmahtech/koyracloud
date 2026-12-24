@@ -21,9 +21,11 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 - **Alerts for cron jobs** — an email when a job starts to fail and when it works again, and
   `koyracloud_cron_last_run_failed` for as long as it fails.
 - **Read-only API tokens** — a token now has a scope, chosen when it is made. `read` can see apps,
-  deploys and logs, cannot change anything or read env values, expires within 90 days, and can be
+  deploys and logs, cannot change anything or read env values, and can be
   limited to some apps. New API routes are closed to it by default. Existing tokens stay `admin` and
   work as before. `POST /api/tokens` now requires `scope` (#135).
+- **Token expiry is a choice** — any token, `read` ones too, can have an expiry or none, and an admin
+  can change it later on the Team page. Before, a `read` token had to expire within 90 days.
 - **API token limits and audit** — `read` tokens get 120 calls a minute, 20 log reads a minute and
   200 a day; `admin` tokens get 600 calls a minute. Each token call is logged by token name, and the
   Team page shows refused calls and writes (#135).

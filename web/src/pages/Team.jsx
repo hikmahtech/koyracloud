@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   listAllowedUsers, addAllowedUser, removeAllowedUser,
-  listApiTokens, createApiToken, revokeApiToken, listApps, listTokenEvents,
+  listApiTokens, createApiToken, revokeApiToken, setTokenExpiry, listApps, listTokenEvents,
 } from "../api";
 import Time from "../components/Time.jsx";
 import { MutError, LoadError } from "../components/Errors.jsx";
@@ -91,7 +91,10 @@ export default function Team() {
 // Service tokens for scripts (Authorization: Bearer <token>). An admin token acts
 // as the admin who made it; a read token can only look at apps and their logs.
 // The server shows a token's value once, at creation.
-const NEW_TOKEN = { name: "", scope: "", days: "30", limited: false, appIds: [] };
+const NEW_TOKEN = { name: "", scope: "", days: "", limited: false, appIds: [] };
+
+const EXPIRIES = [["", "no expiry"], ["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]];
+const expiryOptions = EXPIRIES.map(([v, label]) => <option key={v} value={v}>{label}</option>);
 
 export function ApiTokens() {
   const qc = useQueryClient();
@@ -113,6 +116,13 @@ export function ApiTokens() {
     onSuccess: (t) => { setForm(NEW_TOKEN); setCreated(t); inval(); },
   });
   const revokeMut = useMutation({ mutationFn: (id) => revokeApiToken(id), onSuccess: inval });
+  const expiryMut = useMutation({ mutationFn: ({ id, days }) => setTokenExpiry(id, days), onSuccess: inval });
+  const changeExpiry = (t, days) => {
+    const when = days ? `make it stop working ${days} days from now` : "never let it expire";
+    const back = t.expires_at && new Date(t.expires_at) <= new Date()
+      ? " It has expired: this makes it work again." : "";
+    if (confirm(`Change token ${t.name}: ${when}?${back}`)) expiryMut.mutate({ id: t.id, days: days ? Number(days) : null });
+  };
 
   return (
     <section className="mt-8">
@@ -137,9 +147,9 @@ export function ApiTokens() {
               {t.app_ids && <span className="mono text-xs text-[var(--color-muted)]">{t.app_ids.length} app{t.app_ids.length === 1 ? "" : "s"} only</span>}
             </div>
             <div className="flex items-center gap-3 flex-wrap">
-              {t.expires_at && !t.revoked_at && (
+              {!t.revoked_at && (
                 <span className="mono text-xs text-[var(--color-muted)]">
-                  {new Date(t.expires_at) <= new Date() ? "expired" : "expires"} <Time value={t.expires_at} />
+                  {t.expires_at ? <>{new Date(t.expires_at) <= new Date() ? "expired" : "expires"} <Time value={t.expires_at} /></> : "no expiry"}
                 </span>
               )}
               <span className="mono text-xs text-[var(--color-muted)]">
@@ -147,8 +157,15 @@ export function ApiTokens() {
               </span>
               {t.revoked_at
                 ? <span className="mono text-xs text-[var(--color-muted)]">revoked</span>
-                : <button onClick={() => { if (confirm(`Revoke token ${t.name}? Scripts that use it stop working. This cannot be undone.`)) revokeMut.mutate(t.id); }}
-                          className="text-xs text-[var(--color-danger)] hover:underline linkbtn">revoke</button>}
+                : <>
+                  <select aria-label={`Change expiry of ${t.name}`} value="change" disabled={expiryMut.isPending}
+                          onChange={(e) => changeExpiry(t, e.target.value)} className="input mono text-xs !w-auto">
+                    <option value="change" disabled>change expiry…</option>
+                    {expiryOptions}
+                  </select>
+                  <button onClick={() => { if (confirm(`Revoke token ${t.name}? Scripts that use it stop working. This cannot be undone.`)) revokeMut.mutate(t.id); }}
+                          className="text-xs text-[var(--color-danger)] hover:underline linkbtn">revoke</button>
+                </>}
             </div>
           </div>
         ))}
@@ -156,6 +173,7 @@ export function ApiTokens() {
       </div>
       {q.isError && <div className="mt-2"><LoadError query={q} what="API tokens" /></div>}
       <MutError mut={revokeMut} fallback="Token was not revoked" className="text-sm mt-2" />
+      <MutError mut={expiryMut} fallback="Expiry was not changed" className="text-sm mt-2" />
       <p className="mono text-[11px] text-[var(--color-muted)] mt-2">
         For scripts: send <span className="text-acid">Authorization: Bearer &lt;token&gt;</span>. An <span className="text-[var(--color-fg)]">admin</span> token
         can do everything you can. A <span className="text-[var(--color-fg)]">read</span> token sees apps, deploys and logs; it
@@ -166,16 +184,13 @@ export function ApiTokens() {
         <div className="flex gap-2 flex-wrap">
           <input aria-label="Token name" value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="token-name" className="input mono flex-1 min-w-40" />
           <select aria-label="Token scope" value={form.scope} className="input mono !w-auto"
-                  onChange={(e) => set({ scope: e.target.value, days: e.target.value === "admin" ? "" : "30" })}>
+                  onChange={(e) => set({ scope: e.target.value })}>
             <option value="" disabled>scope…</option>
             <option value="read">read</option>
             <option value="admin">admin</option>
           </select>
           <select aria-label="Token expiry" value={form.days} onChange={(e) => set({ days: e.target.value })} className="input mono !w-auto">
-            {!read && <option value="">no expiry</option>}
-            <option value="7">7 days</option>
-            <option value="30">30 days</option>
-            <option value="90">90 days</option>
+            {expiryOptions}
           </select>
           <button disabled={!form.name || !form.scope || (limited && !form.appIds.length) || addMut.isPending}
                   className="btn btn-primary shrink-0">Create token</button>

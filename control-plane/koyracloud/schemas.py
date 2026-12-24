@@ -178,13 +178,18 @@ class AllowedUserIn(BaseModel):
         return v
 
 
+class ApiTokenExpiryIn(BaseModel):
+    """No default: an empty body must not mean "never expires"."""
+    expires_in_days: int | None = Field(ge=1, le=3650)   # from now; None = no expiry
+
+
 class ApiTokenIn(BaseModel):
     """A new service token. The caller's identity becomes ``token:<name>``, so
     the name is a plain slug. ``scope`` has no default: nobody should get an
     admin token by leaving a field out."""
     name: str
     scope: Literal["admin", "read"]
-    expires_in_days: int | None = Field(default=None, ge=1, le=90)
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)   # None = no expiry
     app_ids: list[int] | None = Field(default=None, min_length=1)   # None = every app
 
     @field_validator("name")
@@ -197,11 +202,11 @@ class ApiTokenIn(BaseModel):
 
     @model_validator(mode="after")
     def _limits(self) -> "ApiTokenIn":
-        if self.scope == "admin":
-            if self.app_ids is not None:   # it would not be enforced, so say so
-                raise ValueError("an admin token cannot be limited to some apps")
-        elif self.expires_in_days is None:
-            raise ValueError("this scope needs expires_in_days (1-90)")
+        if self.scope == "admin" and self.app_ids is not None:   # it would not be enforced
+            raise ValueError("an admin token cannot be limited to some apps")
+        # A forgotten or misspelled field must not make a read token that lasts for good.
+        if self.scope != "admin" and "expires_in_days" not in self.model_fields_set:
+            raise ValueError("expires_in_days is missing: a number of days, or null for no expiry")
         return self
 
 
