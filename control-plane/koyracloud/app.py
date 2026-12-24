@@ -1044,16 +1044,19 @@ def create_app(
 
     @app.delete("/api/apps/{app_id}", status_code=204)
     def delete_app(app_id: int, login: str = Auth):
-        def refuse_during_deploy(obj: App) -> None:
-            if any(d.status in ACTIVE_STATUSES for d in obj.deploys):
-                raise HTTPException(status_code=409, detail=(
-                    "a deploy of this app is running and would start it again. "
-                    "Wait for it to end, then delete the app"))
-
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login, manage=True)
             name = obj.name
-            refuse_during_deploy(obj)
+        # Under the deploy lock, so no deploy can start the app again meanwhile. One
+        # that waits for the lock finds its row gone and stops.
+        with deployer.exclusive(app_id) as free:
+            if not free:
+                raise HTTPException(status_code=409, detail=(
+                    "a deploy of this app is running. Wait for it to end, then delete the app"))
+            _delete_app(app_id, name, login)
+        return Response(status_code=204)
+
+    def _delete_app(app_id: int, name: str, login: str) -> None:
         # Stop the app before its row goes. Without the row nobody can see that it
         # still runs, or try again (#98). A stack that does not exist is no error.
         try:
@@ -1066,7 +1069,6 @@ def create_app(
                 "still be running. Try again")) from e
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login, manage=True)
-            refuse_during_deploy(obj)     # one may have started since
             # Background state isn't an App relationship — clean it explicitly so
             # no cron jobs/runs or Redis credential are orphaned.
             for j in s.query(CronJob).filter_by(app_id=app_id).all():
@@ -1086,7 +1088,6 @@ def create_app(
                 redisbus.drop_user(deployer._get_redis_admin(), redis_user)
             except Exception as e:  # noqa: BLE001 - its password is gone, so nobody can use it
                 print(f"[koyra:redis] could not remove user {redis_user}: {e}", flush=True)
-        return Response(status_code=204)
 
     # ----- env vars -------------------------------------------------------
     @app.get("/api/apps/{app_id}/env", response_model=list[EnvVarIn])
@@ -1126,10 +1127,12 @@ def create_app(
             body.key = body.key.strip()
             if not body.key:
                 raise HTTPException(status_code=422, detail="the secret needs a name")
-            existing = next((x for x in obj.secrets if x.key == body.key), None)
+            # Names were not always trimmed: replace an old "NAME " too.
+            existing = next((x for x in sorted(obj.secrets, key=lambda x: x.key != body.key)
+                             if x.key.strip() == body.key), None)
             token = crypto.encrypt(body.value)
             if existing:
-                existing.value_encrypted = token
+                existing.key, existing.value_encrypted = body.key, token
             else:
                 s.add(Secret(app_id=obj.id, key=body.key, value_encrypted=token))
             s.commit()

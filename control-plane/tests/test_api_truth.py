@@ -1,5 +1,8 @@
 """The API must not report success for work it did not do (#98, #99)."""
+import threading
+
 import pytest
+from conftest import make_fake_cloner
 
 from koyracloud.app import WEB_DIST
 from koyracloud.models import CronJob, CronRun, Deploy, EnvVar, Secret
@@ -32,18 +35,54 @@ def test_an_app_that_could_not_be_stopped_is_not_deleted(client, env, app_id):
 
 
 def test_an_app_is_not_deleted_during_a_deploy(client, env, app_id):
-    _add(env, Deploy(app_id=app_id, ref="main", status="building"))
-    assert client.delete(f"/api/apps/{app_id}").status_code == 409
+    with env["deployer"].exclusive(app_id):       # what a running deploy holds
+        assert client.delete(f"/api/apps/{app_id}").status_code == 409
     assert env["docker"].removed == []
+    _add(env, Deploy(app_id=app_id, ref="main", status="pending"))   # its thread is dead
+    assert client.delete(f"/api/apps/{app_id}").status_code == 204
 
 
-def test_a_deploy_that_starts_while_the_app_is_removed_keeps_it(client, env, app_id):
+def test_a_deploy_cannot_start_while_the_app_is_removed(client, env, app_id):
+    waiting = []
+
     def remove(stack):
-        _add(env, Deploy(app_id=app_id, ref="main", status="pending"))
+        [did] = _add(env, Deploy(app_id=app_id, ref="main", status="pending"))
+        waiting.append(threading.Thread(target=env["deployer"].run_deploy, args=(env["db"], did)))
+        waiting[0].start()
+        waiting[0].join(0.3)
+        assert waiting[0].is_alive()
         yield "removed"
     env["docker"].remove = remove
-    assert client.delete(f"/api/apps/{app_id}").status_code == 409
-    assert client.get(f"/api/apps/{app_id}").status_code == 200
+    assert client.delete(f"/api/apps/{app_id}").status_code == 204
+    waiting[0].join(5)
+    assert not waiting[0].is_alive() and env["docker"].deployed == []
+
+
+def test_a_deploy_with_an_unreadable_secret_fails(client, env, app_id):
+    _add(env, Secret(app_id=app_id, key="K", value_encrypted="not-a-token"))
+    did = client.post(f"/api/apps/{app_id}/deploys", json={}).json()["id"]
+    got = client.get(f"/api/deploys/{did}/log").json()
+    assert got["status"] == "failed" and "secret" in got["log"]
+
+
+def test_saving_a_secret_replaces_an_old_untrimmed_one(client, env, app_id):
+    _add(env, Secret(app_id=app_id, key="K ", value_encrypted=env["crypto"].encrypt("old")))
+    client.put(f"/api/apps/{app_id}/secrets", json={"key": "K", "value": "new"})
+    assert client.get(f"/api/apps/{app_id}/secrets").json() == ["K"]
+
+
+def test_a_repo_dockerfile_keeps_its_own_arg_names(client, env, app_id):
+    text = "name: shop\nport: 80\nruntime: dockerfile\ndockerfile: Dockerfile\n"
+
+    def cloner(repo_url, ref, token, dest):
+        commit = make_fake_cloner(text)(repo_url, ref, token, dest)
+        (dest / "Dockerfile").write_text("FROM scratch\nARG app-version\n")
+        return commit
+    env["deployer"].cloner = cloner
+    _add(env, EnvVar(app_id=app_id, key="app-version", value="1"), EnvVar(app_id=app_id, key="A ", value="2"))
+    client.post(f"/api/apps/{app_id}/deploys", json={})
+    args = env["docker"].builds[0][2]
+    assert args["app-version"] == "1" and "A " not in args
 
 
 def test_removing_what_is_not_there_is_404(client, app_id):

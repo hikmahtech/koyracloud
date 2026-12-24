@@ -36,7 +36,7 @@ export const logout = () => post("/auth/logout");
 
 export const listAllowedUsers = () => get("/allowed-users");
 export const addAllowedUser = (login) => post("/allowed-users", { login });
-export const removeAllowedUser = (login) => del(`/allowed-users/${login}`);
+export const removeAllowedUser = (login) => del(`/allowed-users/${encodeURIComponent(login)}`);
 export const listApiTokens = () => get("/tokens");
 export const listTokenEvents = () => get("/tokens/events");
 export const createApiToken = (body) => post("/tokens", body);
@@ -66,7 +66,7 @@ export const putEnv = (id, vars) => put(`/apps/${id}/env`, vars);
 
 export const listSecretKeys = (id) => get(`/apps/${id}/secrets`);
 export const putSecret = (id, key, value) => put(`/apps/${id}/secrets`, { key, value });
-export const deleteSecret = (id, key) => del(`/apps/${id}/secrets/${key}`);
+export const deleteSecret = (id, key) => del(`/apps/${id}/secrets/${encodeURIComponent(key)}`);
 
 export const getStatus = (id) => get(`/apps/${id}/status`);
 export const getUptime = (id) => get(`/apps/${id}/uptime`);

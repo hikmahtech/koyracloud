@@ -5,6 +5,7 @@ SSE endpoint can stream them.
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -19,7 +20,7 @@ import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import httpx
 from sqlalchemy import func, text
@@ -290,6 +291,17 @@ class Deployer:
         with self._lock_for(app_id):
             self._run_deploy(db, deploy_id)
 
+    @contextlib.contextmanager
+    def exclusive(self, app_id: int) -> Iterator[bool]:
+        """Keep deploys of this app from starting. False if one is running now."""
+        lock = self._lock_for(app_id)
+        free = lock.acquire(blocking=False)
+        try:
+            yield free
+        finally:
+            if free:
+                lock.release()
+
     def _fire(self, app_id: int, event: str, detail: str, host: str) -> None:
         if self.on_event:
             try:
@@ -495,8 +507,14 @@ class Deployer:
             app_name, repo_url, ref = app.name, app.repo_url, deploy.ref
             env_overrides = {e.key: e.value for e in app.env_vars}
             manifest_path = env_overrides.pop(MANIFEST_ENV, None)
-            secret_values = {sec.key: self.crypto.decrypt(sec.value_encrypted)
-                             for sec in app.secrets}
+            secrets_error = ""      # raised below, where it fails the deploy
+            try:
+                secret_values = {sec.key: self.crypto.decrypt(sec.value_encrypted)
+                                 for sec in app.secrets}
+            except Exception as e:  # noqa: BLE001
+                secret_values = {}
+                secrets_error = (f"could not decrypt the app's secrets ({type(e).__name__}). "
+                                 "Was KOYRA_SECRET_KEY changed?")
             git_token = secret_values.pop(GIT_TOKEN_SECRET, "")
             manifest_secret = secret_values.pop(MANIFEST_ENV, None) is not None
             owner_login = app.owner_login
@@ -521,6 +539,8 @@ class Deployer:
         owner_token = ""
         try:
             emit(f"[koyra] deploy #{deploy_id} for {app_name} @ {ref}", "building")
+            if secrets_error:
+                raise RuntimeError(secrets_error)
             # Refuse rather than quietly deploy .paas/app.yaml: an app that set
             # KOYRA_MANIFEST meant to opt out of something in it.
             if manifest_secret:
@@ -600,7 +620,9 @@ class Deployer:
             # DECLARE each arg for the build steps to see it.
             build_args = {**manifest.env, **env_overrides}
             # Out of the hash too, or a change would rebuild and still have no effect.
-            if bad := sorted(k for k in build_args if not ARG_NAME.fullmatch(k)):
+            # A repo's own Dockerfile may declare names that a generated one cannot.
+            valid = re.compile(r"[^\s=]+") if manifest.uses_dockerfile else ARG_NAME
+            if bad := sorted(k for k in build_args if not valid.fullmatch(k)):
                 emit("[koyra] Warning: not passed to the build, because the name is not valid: "
                      + ", ".join(repr(k) for k in bad))
                 build_args = {k: v for k, v in build_args.items() if k not in bad}

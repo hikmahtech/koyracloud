@@ -57,7 +57,7 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 - **Deploys warn about missing secrets and bad names** — the log names secrets that the manifest
   lists but that have no value, and variables whose name cannot be passed to the build. Names are
   trimmed when saved (#99).
-- **A cron job whose secrets cannot be decrypted shows a failed run** instead of nothing (#99).
+- **A cron job or deploy whose secrets cannot be decrypted shows as failed** instead of as nothing (#99).
 - **Cut cron logs say so** — a run's log that is too long now starts with a notice, and no longer
   starts in the middle of a line, which could be half of a secret (#173).
 - **Blog corrections reach the site** — when Payload also has a post, the copy that changed last is
