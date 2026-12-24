@@ -7,10 +7,11 @@ import pytest
 import yaml
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
-FAKE = """#!/bin/sh
+FAKE = r"""#!/bin/sh
 case "$*" in *"stack deploy"*) echo "stack deploy image=$KOYRA_IMAGE" >> "$CALLS" ;; esac
 echo "$*" >> "$CALLS"
 case "$*" in
+  *"Placement.Constraints"*) printf 'node.role == manager\nnode.hostname == node1\n' ;;
   *"service inspect"*) case "$LIVE" in
     "") echo "Error: no such service: koyracloud_control-plane" >&2; exit 1 ;;
     ERROR) echo "ssh: connection reset" >&2; exit 1 ;;
@@ -56,10 +57,16 @@ def test_deploy_does_not_replace_a_release_unasked(run, env):
 
 
 def test_settings_only_keeps_the_exact_image_and_builds_nothing(run):
-    r, calls = run("deploy.sh", "--settings-only", live=RELEASE, KOYRA_CONTROL_NODE="other")
+    r, calls = run("deploy.sh", "--settings-only", live=RELEASE)
     assert r.returncode == 0, r.stderr
     assert f"stack deploy image={RELEASE}" in calls and "build" not in calls and "push" not in calls
     assert run("deploy.sh", "--settings-only")[0].returncode == 1       # nothing live to keep
+
+
+@pytest.mark.parametrize("node", ["other", "node", "node11"])
+def test_settings_only_does_not_move_the_control_plane(run, node):
+    r, calls = run("deploy.sh", "--settings-only", live=RELEASE, KOYRA_CONTROL_NODE=node)
+    assert r.returncode == 1 and "Move its data first" in r.stderr and "stack deploy" not in calls
 
 
 def test_build_replaces_a_release_when_asked(run):

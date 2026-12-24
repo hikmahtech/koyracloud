@@ -44,6 +44,19 @@ LIVE=${LIVE##*$'\n'}      # docker may print a warning first
 
 if [ "$MODE" = --settings-only ]; then
   [ -n "$LIVE" ] || { echo "error: no control plane is live on '$CTX' yet" >&2; exit 1; }
+  # A move needs more than settings: the database, and perhaps the image, exist on
+  # the old node only.
+  PINS=$(docker --context "$CTX" service inspect koyracloud_control-plane \
+    --format '{{range .Spec.TaskTemplate.Placement.Constraints}}{{println .}}{{end}}')
+  case "$PINS" in
+    *"node.hostname == "*)
+      grep -qxF "node.hostname == $KOYRA_CONTROL_NODE" <<<"$PINS" || {
+        echo "error: KOYRA_CONTROL_NODE is '$KOYRA_CONTROL_NODE', but the control plane runs elsewhere:" >&2
+        echo "$PINS" >&2
+        echo "Move its data first (docs/DISASTER-RECOVERY.md), then use --build" >&2
+        exit 1
+      } ;;
+  esac
   IMAGE=$LIVE
 elif [ "$MODE" != --build ] && [ -n "$LIVE" ] && [ "${LIVE%@*}" != "$IMAGE" ]; then
   # Such as a release that CI built. Do not replace it with whatever this
