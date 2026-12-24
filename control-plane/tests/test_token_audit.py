@@ -335,6 +335,46 @@ def test_longest_value_wins():
     ("https://host/o/r", []), ("git@host:o/r", []),
     ("https://tok3n@host/o/r", ["tok3n", "tok3n"]),
     ("https://user:a@b/c@host/o/r", ["user:a@b/c", "user", "a@b/c"]),
+    ("https://host/o/r?access=tok3n%21", ["access=tok3n%21", "tok3n!"]),
 ])
-def test_repo_login(url, parts):
-    assert redact.repo_login(url) == parts
+def test_repo_secrets(url, parts):
+    assert redact.repo_secrets(url) == parts
+
+
+@pytest.mark.parametrize("value,written", [
+    ("p@ss!word1", "https://x/?k=p%40ss!word1"),             # encodeURIComponent
+    ("p@ss/word=1", "k=p%40ss%2fword%3d1"),                  # lower-case escapes
+    ("a&b<c>d-long", r'"a\u0026b\u003cc\u003ed-long"'),      # Go
+    ('p\u00e4ss"word', 'p\u00e4ss\\"word'),                    # JSON, not ASCII-only
+    ("pass/word-1", r'"pass\/word-1"'),                      # PHP
+    ("postgres://svc:pa/ss-w0rd-77@db/x", "password pa/ss-w0rd-77"),
+    ("redis://a:first-pw-1@h1,redis://a:second-pw@h2", "first-pw-1"),
+])
+def test_other_spellings_are_hidden(value, written):
+    assert "[redacted]" in redact.redactor([("K", value)], names=False)(written)
+
+
+def test_failed_clone_keeps_the_repo_login_out_of_every_log(scoped, seeded, capsys):
+    from koyracloud import deployer as dep
+    events = []
+
+    def cloner(url, *_):
+        raise RuntimeError(f"git clone https://user:{REPO_PASSWORD}@host.example/o/r failed "
+                           f"near {ENV_VALUE}")
+    d = dep.Deployer(scoped["settings"], scoped["docker"],
+                     CryptoBox(scoped["settings"].secret_key), cloner=cloner,
+                     on_event=lambda *a: events.append(a))
+    with scoped["db"].session() as s:
+        s.query(Secret).filter_by(key="LOST").delete()   # a deploy stops at it
+        row = Deploy(app_id=seeded["app_id"], status="pending")
+        s.add(row)
+        s.commit()
+        new = row.id
+    d.run_deploy(scoped["db"], new)
+    with scoped["db"].session() as s:
+        log = s.get(Deploy, new).log
+    err = capsys.readouterr().err
+    assert "FAILED: git clone" in log and "RuntimeError" in err and REPO_PASSWORD not in err
+    assert ENV_VALUE in log                      # the owner still sees what went wrong
+    assert ENV_VALUE not in str(events) and "git clone" in str(events)
+    assert REPO_PASSWORD not in log and REPO_PASSWORD not in str(events)
