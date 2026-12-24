@@ -76,7 +76,7 @@ Swarm is smaller because it does less. These gaps are real.
 ## Where Swarm wins
 
 - **One format.** A stack file is a Compose file with a `deploy:` section. You probably have Compose files already.
-- **Secrets are encrypted from the start.** "[Secrets are encrypted during transit and at rest in a Docker swarm](https://docs.docker.com/engine/swarm/secrets/)." Kubernetes Secrets "[are, by default, stored unencrypted in the API server's underlying data store (etcd)](https://kubernetes.io/docs/concepts/configuration/secret/)" until you turn on encryption at rest.
+- **Secrets are encrypted from the start.** "[Secrets are encrypted during transit and at rest in a Docker swarm](https://docs.docker.com/engine/swarm/secrets/)." Kubernetes Secrets "[are, by default, stored unencrypted in the API server's underlying data store (etcd)](https://kubernetes.io/docs/concepts/configuration/secret/)" until you turn on encryption at rest. One limit: by default the Swarm manager keeps the key on the same disk. To protect against a stolen disk or backup, turn on [autolock](https://docs.docker.com/engine/swarm/swarm_manager_locking/). You then unlock each manager by hand after a restart.
 - **Fewer parts to break.** There is no separate network plugin, DNS add-on or ingress controller to version and debug.
 - **No extra daemons.** A Swarm manager is the Docker daemon you already run. It works on a single node too.
 

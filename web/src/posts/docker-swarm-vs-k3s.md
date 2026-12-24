@@ -164,7 +164,7 @@ Swarm upgrades with Docker Engine, through your package manager. There is less t
 
 ## Secrets
 
-Swarm encrypts secrets by default: "[Secrets are encrypted during transit and at rest in a Docker swarm](https://docs.docker.com/engine/swarm/secrets/)." In Kubernetes, Secrets "[are, by default, stored unencrypted in the API server's underlying data store (etcd)](https://kubernetes.io/docs/concepts/configuration/secret/)". On k3s you turn encryption on by starting the server with [`--secrets-encryption`](https://docs.k3s.io/security/secrets-encryption).
+Swarm encrypts secrets by default: "[Secrets are encrypted during transit and at rest in a Docker swarm](https://docs.docker.com/engine/swarm/secrets/)." In Kubernetes, Secrets "[are, by default, stored unencrypted in the API server's underlying data store (etcd)](https://kubernetes.io/docs/concepts/configuration/secret/)". On k3s you turn encryption on by starting the server with [`--secrets-encryption`](https://docs.k3s.io/security/secrets-encryption). By default a Swarm manager keeps the key on its own disk, next to the data. [Autolock](https://docs.docker.com/engine/swarm/swarm_manager_locking/) changes that, but you must then unlock each manager after a restart.
 
 ## Which one to pick
 

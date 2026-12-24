@@ -49,4 +49,17 @@ describe("mapPayloadDoc", () => {
     expect(mapPayloadDoc(doc({ slug: "../x" }))).toBeNull();
     expect(mapPayloadDoc(doc({ body: undefined }))).toBeNull();
   });
+
+  it("uses the copy that changed last, and keeps the local related list", async () => {
+    const mine = [{ slug: "a", title: "file", date: "2026-01-01", updated: "2026-12-24", related: ["b"] }];
+    const title = async (updatedAt) => {
+      const r = await loadPosts({ env, fetchImpl: ok([doc({ slug: "a", title: "cms", updatedAt })]), local: mine });
+      expect(r.posts[0].related).toEqual(["b"]);
+      return r.posts[0].title;
+    };
+    expect(await title("2026-11-06T10:00:00.000Z")).toBe("file");
+    expect(await title("2026-12-24T10:00:00.000Z")).toBe("cms");
+    expect(await title("2027-01-02T10:00:00.000Z")).toBe("cms");
+    expect(await title(undefined)).toBe("cms");
+  });
 });
