@@ -2,7 +2,14 @@
 # Build + load the control-plane image onto the manager and deploy the stack.
 # Instance config lives in deploy/koyracloud.env (gitignored). Prereqs and the
 # eight Docker secrets are described in deploy/README.md.
+#
+#   deploy.sh                  build this checkout and deploy it. Stops if the live
+#                              control plane may be a release (its name has a slash)
+#   deploy.sh --settings-only  apply koyracloud.env, keep the live image, build nothing
+#   deploy.sh --build          build this checkout, whatever is live
 set -euo pipefail
+MODE=${1:-}
+case "$MODE" in ""|--settings-only|--build) ;; *) echo "unknown option: $MODE" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."
 
 ENV_FILE=${KOYRA_ENV_FILE:-deploy/koyracloud.env}
@@ -24,6 +31,51 @@ fi
 CTX=${DOCKER_CONTEXT:-default}
 IMAGE=${KOYRA_IMAGE:-koyracloud:local}
 
+# Only "no such service" means a fresh install. Any other error must not look like one.
+if ! LIVE=$(docker --context "$CTX" service inspect koyracloud_control-plane \
+    --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' 2>&1); then
+  case "$LIVE" in
+    *[Nn]"o such service"*) LIVE= ;;
+    *) echo "error: cannot see what is live on '$CTX': $LIVE" >&2; exit 1 ;;
+  esac
+fi
+LIVE=${LIVE##*$'\n'}      # docker may print a warning first
+[ -z "$LIVE" ] || echo "==> live now: $LIVE"
+
+if [ "$MODE" = --settings-only ]; then
+  [ -n "$LIVE" ] || { echo "error: no control plane is live on '$CTX' yet" >&2; exit 1; }
+  # A move needs more than settings: the database, and perhaps the image, exist on
+  # the old node only.
+  PINS=$(docker --context "$CTX" service inspect koyracloud_control-plane \
+    --format '{{range .Spec.TaskTemplate.Placement.Constraints}}{{println .}}{{end}}')
+  case "$PINS" in
+    *"node.hostname == "*)
+      grep -qxF "node.hostname == $KOYRA_CONTROL_NODE" <<<"$PINS" || {
+        echo "error: KOYRA_CONTROL_NODE is '$KOYRA_CONTROL_NODE', but the control plane runs elsewhere:" >&2
+        echo "$PINS" >&2
+        echo "Move its data first (docs/DISASTER-RECOVERY.md), then use --build" >&2
+        exit 1
+      } ;;
+  esac
+  IMAGE=$LIVE
+elif [ "$MODE" != --build ] && [ -n "$LIVE" ] \
+    && { [ "$LIVE" != "$IMAGE" ] || [[ "$LIVE" == */* ]]; }; then
+  # A name with a slash can be a release that CI built. Do not replace it with
+  # whatever this checkout holds, unless asked to.
+  echo "error: the live control plane may be a release: $LIVE. Choose one:" >&2
+  echo "  DOCKER_CONTEXT=$CTX $0 --settings-only   keeps it and applies your settings" >&2
+  echo "  DOCKER_CONTEXT=$CTX $0 --build           replaces it with a build of this checkout" >&2
+  exit 1
+fi
+
+if [ "$MODE" != --settings-only ]; then
+# The image is loaded on one node only, so the control plane must run on that one.
+NODE=$(docker --context "$CTX" info --format '{{.Name}}')
+if [ "$NODE" != "$KOYRA_CONTROL_NODE" ]; then
+  echo "error: docker context '$CTX' is node '$NODE', but KOYRA_CONTROL_NODE is" \
+    "'$KOYRA_CONTROL_NODE'. The control plane could not find its image there." >&2
+  exit 1
+fi
 echo "==> building $IMAGE locally"
 # KOYRA_GA_MEASUREMENT_ID (from koyracloud.env, optional) is baked into the SPA at
 # build time; empty => no analytics tag.
@@ -32,6 +84,7 @@ docker build -f control-plane/Dockerfile -t "$IMAGE" \
 
 echo "==> loading $IMAGE onto $CTX"
 docker save "$IMAGE" | docker --context "$CTX" load
+fi
 
 echo "==> deploying stack"
 export KOYRA_IMAGE="$IMAGE"
@@ -67,7 +120,7 @@ fi
 if [ "${KOYRA_WILDCARD_CERT:-}" = "1" ]; then
   STACK_FILES+=(-c deploy/koyracloud-wildcard-cert.yml)
 fi
-docker --context "$CTX" stack deploy --resolve-image=never \
+docker --context "$CTX" stack deploy --with-registry-auth --resolve-image=never \
   "${STACK_FILES[@]}" koyracloud
 # Same image tag + unchanged spec won't recreate the task, so force a roll to
 # pick up the rebuilt image.
@@ -75,7 +128,7 @@ docker --context "$CTX" service update --force koyracloud_control-plane >/dev/nu
 
 # Here and not only in install.sh, so an update of koyracloud also updates the
 # base image of the apps. An app gets it on its next deploy.
-bash deploy/runtime-image.sh || echo "warning: the control plane is deployed, but the base image" \
+[ "$MODE" = --settings-only ] || bash deploy/runtime-image.sh || echo "warning: the control plane is deployed, but the base image" \
   "of the apps was not updated (see above). Run deploy/runtime-image.sh again" >&2
 
 echo "==> done. service:"

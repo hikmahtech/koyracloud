@@ -14,7 +14,7 @@
 # redirects break — the sites keep working on www.
 #
 # To onboard an apex: add a block below (host -> https://www.host) and redeploy
-# (bump the config version in deploy/apex-redirect-stack.yml). ACME_EMAIL is
+# with the commands in deploy/apex-redirect-stack.yml. ACME_EMAIL is
 # supplied as an env var by the stack file.
 
 {

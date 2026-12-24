@@ -120,16 +120,16 @@ dashboard is hosted on `daal` (a CI-reachable node) — see the homelab-gitops
 
 ## Deploying
 
-The **control plane has no auto-deploy** — `ci.yml` only runs tests + builds the
-UI. Ship it with `deploy/deploy.sh`:
+CI builds an image on each merge to `main` and pushes it to Docker Hub, tagged with the
+short commit hash. CI does not touch your swarm: you choose when to run a new image.
 
-- **Code change** (e.g. `metrics.py`): `DOCKER_CONTEXT=swarm-baa bash deploy/deploy.sh`
-  rebuilds the image, loads it onto the manager and rolls the service.
-- **Stack-env / label-only change** (e.g. `KOYRA_REDIS_HOST`, the Traefik rule): no
-  rebuild needed — re-apply the stack:
-  `set -a; . deploy/koyracloud.env; set +a;
-  KOYRA_IMAGE=koyracloud:local docker --context swarm-baa stack deploy
-  --resolve-image=never -c deploy/koyracloud-stack.yml koyracloud`
+- **New version:** `docker service update --image <repo>/koyracloud:<hash> koyracloud_control-plane`.
+  You can let a timer on a manager do this, as the reference homelab does.
+- **Settings only** (e.g. `KOYRA_REDIS_HOST`, the Traefik rule):
+  `DOCKER_CONTEXT=<context> bash deploy/deploy.sh --settings-only`. It applies `koyracloud.env` and all
+  overlays, keeps the live image and builds nothing.
+- **Your own checkout:** `DOCKER_CONTEXT=<context> bash deploy/deploy.sh --build`. Without an option, the
+  script refuses to replace an image that may be a release (one with a slash in its name).
 
 The **homelab-gitops** side (scrape job, alerts, dashboard) **auto-deploys on
 merge** to main (the on-merge Ansible pipeline maps changed files to the

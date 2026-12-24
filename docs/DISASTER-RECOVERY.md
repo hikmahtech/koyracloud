@@ -82,7 +82,7 @@ ssh <control-node> "sqlite3 <KOYRA_NFS_BASE>/cp/koyracloud.db \
   '.backup /var/lib/koyracloud/koyracloud.db'"
 
 # 3. redeploy the stack with the new env (also scales the service back up)
-bash deploy/deploy.sh
+bash deploy/deploy.sh --settings-only
 
 # 4. verify: /api/health answers, then run a test deploy and watch its log
 #    stream in the UI
