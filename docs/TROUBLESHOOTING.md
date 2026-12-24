@@ -121,6 +121,7 @@ starts, not when it answers, and stops the old copy. Add one:
   ```
 
   Use the app's own port, and a start period longer than its slowest start.
+  Workers run without this check.
 
 **`sh: 1: tsc: not found` (or vite, drizzle-kit, …) right after `npm ci`.** The
 manifest's `env:` block is passed to the build as build args, so `NODE_ENV:

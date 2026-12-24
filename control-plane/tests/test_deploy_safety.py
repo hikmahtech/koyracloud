@@ -5,8 +5,11 @@ from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
 
 from koyracloud import deployer
+from koyracloud.config import Settings
 from koyracloud.healthcheck_preflight import missing_healthcheck_hint
 from koyracloud.manifest import parse_manifest
+from koyracloud.models import Deploy
+from koyracloud.stack_render import render_stack
 
 
 @pytest.fixture
@@ -71,10 +74,38 @@ def test_retry_gives_up(monkeypatch):
 
     def write():
         calls.append(1)
-        raise OperationalError("x", {}, Exception("locked"))
-    with pytest.raises(OperationalError):
-        deployer._retry(write)
-    assert len(calls) == 4
+        raise OperationalError("x", {}, Exception(problem))
+    for problem, tries in (("database is locked", 4), ("database or disk is full", 1)):
+        calls.clear()
+        with pytest.raises(OperationalError):
+            deployer._retry(write)
+        assert len(calls) == tries
+
+
+def test_a_long_lock_does_not_slow_down_every_line(client, env, lock):
+    app_id = client.post("/api/apps", json={"name": "slow", "repo_url": "https://github.com/acme/s"}).json()["id"]
+    with env["db"].session() as s:
+        s.add(Deploy(app_id=app_id, ref="main", status="pending"))
+        s.commit()
+        did = s.query(Deploy).one().id
+    failed = lock(lambda sql, p: sql.startswith("UPDATE deploys"), 6)
+    log = deployer._DeployLog(env["db"], did)
+    log.emit("start", "building")               # 4 tries
+    for i in range(500):
+        log.emit(f"line {i}")                   # none: too soon after the lock
+    assert len(failed) == 4
+    log.flush(last=True)                        # 2 fail, the third works
+    with env["db"].session() as s:
+        d = s.get(Deploy, did)
+        assert d.status == "building" and d.log.count("\n") == 501
+
+
+def test_workers_do_not_get_the_health_check_of_the_web_image():
+    m = parse_manifest("name: x\nruntime: dockerfile\nworkers:\n  - {name: w, start: run}\n")
+    services = render_stack(m, app_name="x", image="i", env_overrides={}, secret_values={},
+                            settings=Settings())["services"]
+    assert "healthcheck" not in services["x"]
+    assert [s["healthcheck"] for n, s in services.items() if n != "x"] == [{"disable": True}]
 
 
 @pytest.mark.parametrize("manifest, dockerfile, fix", [

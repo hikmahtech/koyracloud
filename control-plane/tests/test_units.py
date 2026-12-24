@@ -564,7 +564,7 @@ def test_render_stack_worker_service():
     w = stack["services"]["app-events"]
     assert w["image"] == "img"
     assert w["command"] == ["sh", "-c", "python -m app.worker"]
-    assert "healthcheck" not in w
+    assert w["healthcheck"] == {"disable": True}  # also not the one of the image
     assert "labels" not in w["deploy"]            # no Traefik router
     assert w["deploy"]["replicas"] == 2
     assert w["deploy"]["resources"]["limits"]["cpus"] == "0.25"

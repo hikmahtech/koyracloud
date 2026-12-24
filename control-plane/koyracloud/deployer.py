@@ -142,14 +142,18 @@ def git_clone(repo_url: str, ref: str, token: str, dest: Path) -> str:
     return _git(["rev-parse", "HEAD"], dest).stdout.strip()
 
 
+def _is_lock(e: OperationalError) -> bool:
+    return "is locked" in str(e.orig)       # not a full disk or a read-only file
+
+
 def _retry(write: Callable[[], None], tries: int = 4) -> None:
     """Run a database write again when the database is locked (#123). Each try
     already waits out SQLite's busy_timeout, so this gives up after a minute."""
     for left in reversed(range(tries)):
         try:
             return write()
-        except OperationalError:
-            if not left:
+        except OperationalError as e:
+            if not left or not _is_lock(e):
                 raise
             time.sleep(1)
 
@@ -161,12 +165,13 @@ class _DeployLog:
     every FLUSH_LINES lines or FLUSH_SECONDS seconds, whichever first. A call
     carrying a status change flushes immediately (building/deploying/live/failed
     must never lag), and _run_deploy flushes the tail on every exit path so a
-    crashed build still shows its last lines. A write that fails never ends the
-    deploy: the lines and the status stay here for the next flush (#123). One
+    crashed build still shows its last lines. A locked database does not end the
+    deploy: the lines and the status stay here for a later flush (#123). One
     instance per deploy, owned by that deploy's worker thread — no shared state."""
 
     FLUSH_LINES = 25
     FLUSH_SECONDS = 1.0
+    LOCKED_SECONDS = 15.0       # after a lock: each try can block the build that long
 
     def __init__(self, db: Database, deploy_id: int):
         self.db = db
@@ -174,6 +179,7 @@ class _DeployLog:
         self._buf: list[str] = []
         self.status: str | None = None      # not written yet
         self._last_flush = time.monotonic()
+        self._not_before = 0.0
 
     def emit(self, line: str, status: str | None = None) -> None:
         # Prefix every log line with a UTC wall-clock time so the build/deploy
@@ -181,20 +187,26 @@ class _DeployLog:
         # history row's created_at). ponytail: HH:MM:SS UTC — a deploy spans
         # seconds/minutes, so a per-line date would just repeat noise.
         self._buf.append(f"{dt.datetime.now(dt.timezone.utc):%H:%M:%S} {line}\n")
-        if (status or len(self._buf) >= self.FLUSH_LINES
-                or time.monotonic() - self._last_flush >= self.FLUSH_SECONDS):
+        now = time.monotonic()
+        if status or (now >= self._not_before and (
+                len(self._buf) >= self.FLUSH_LINES
+                or now - self._last_flush >= self.FLUSH_SECONDS)):
             self.flush(status)
 
     def flush(self, status: str | None = None, last: bool = False) -> None:
+        tries = 4 if status or last else 1
         status = self.status = status or self.status
         if not self._buf and not status:
             return
         chunk = "".join(self._buf)
         try:
-            _retry(lambda: self._write(chunk, status), tries=4 if status or last else 1)
+            _retry(lambda: self._write(chunk, status), tries=tries)
             self._buf.clear()
             self.status = None
         except OperationalError as e:
+            if not _is_lock(e):
+                raise
+            self._not_before = time.monotonic() + self.LOCKED_SECONDS
             print(f"[koyra] deploy #{self.deploy_id}: log not written yet: {e.orig}",
                   file=sys.stderr)
         self._last_flush = time.monotonic()

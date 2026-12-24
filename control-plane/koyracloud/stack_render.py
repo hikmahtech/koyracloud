@@ -229,6 +229,9 @@ def render_stack(
     for w in manifest.workers:
         wsvc: dict = {
             "image": image,
+            # A HEALTHCHECK in the app's Dockerfile probes the web port, which a
+            # worker does not have: swarm would kill it.
+            "healthcheck": {"disable": True},
             "environment": base_env,
             "networks": [settings.traefik_network],
             "command": ["sh", "-c", w.start],
