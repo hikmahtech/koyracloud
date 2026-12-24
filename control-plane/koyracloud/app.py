@@ -655,6 +655,9 @@ def create_app(
                 # A GitHub App token: keep it (encrypted) to list + clone the
                 # repos this user installed the App on.
                 github.store_token(u, tok, crypto)
+            s.flush()   # one person, one row: this one has the newest token
+            s.query(User).filter(func.lower(User.github_login) == login.lower(),
+                                 User.id != u.id).delete()
             s.commit()
         resp = RedirectResponse("/")
         resp.set_cookie(auth.SESSION_COOKIE,

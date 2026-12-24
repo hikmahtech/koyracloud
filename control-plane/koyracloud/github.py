@@ -71,9 +71,10 @@ def _save_refreshed(db: Database, crypto: CryptoBox, login: str, tok: dict) -> N
 
 def find_user(s: Session, login: str) -> User | None:
     """A user, whatever the case of the login. Older versions could store one person
-    twice after a rename; sign-in and token reads must then agree on the row."""
+    twice after a rename: then the row that is connected, and spelled like this."""
     return (s.query(User).filter(func.lower(User.github_login) == login.lower())
-            .order_by(User.id.desc()).first())
+            .order_by((User.github_token_encrypted != "").desc(),
+                      (User.github_login == login).desc(), User.id.desc()).first())
 
 
 def user_token(db: Database, crypto: CryptoBox, settings: Settings, login: str,

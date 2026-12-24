@@ -307,7 +307,7 @@ def test_user_token_finds_and_saves_whatever_the_case(gh_env):
 
 def test_sign_in_after_a_case_change_keeps_one_user(gh_env, monkeypatch):
     with gh_env["db"].session() as s:
-        s.add(User(github_login="Tester"))
+        s.add_all([User(github_login="Tester"), User(github_login="TESTER")])
         s.commit()
     monkeypatch.setattr(auth, "exchange_code", lambda *a, **k: ("tester", TOKEN))
     c = _client(gh_env)

@@ -9,6 +9,7 @@ the app wants the shared Redis bus.
 from __future__ import annotations
 
 import difflib
+import posixpath
 import re
 
 import yaml
@@ -108,6 +109,11 @@ class Notify(_Section):
         return v
 
 
+def top_dir(path: str) -> str:
+    """The first directory of a persist entry: data for ./data/, data and data/db."""
+    return posixpath.normpath(path.lstrip("/")).split("/")[0]
+
+
 class Manifest(_Section):
     name: str
     runtime: str = "python+node"
@@ -180,7 +186,7 @@ class Manifest(_Section):
                 "predeploy is not supported for runtime: go — the distroless "
                 "runner image has no shell to chain commands; do startup work "
                 "(e.g. migrations) from the Go binary itself")
-        if both := set(self.persist) & set(self.persist_local):
+        if both := {top_dir(d) for d in self.persist} & {*self.persist_local, *(self.persist_local and ["."])}:
             raise ValueError(f"in both persist and persist_local: {', '.join(sorted(both))}")
         # Worker + cron names share one namespace (they become distinct service
         # names) and must be unique so status/logs/launch are unambiguous.

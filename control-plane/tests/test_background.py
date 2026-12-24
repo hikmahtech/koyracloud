@@ -1012,7 +1012,7 @@ def test_persist_local_stays_with_its_data(env, tmp_path, monkeypatch):
     assert stack["services"]["lp4"]["deploy"]["placement"]["constraints"] == ["node.hostname == node1"]
 
 
-def test_moving_data_to_the_node_and_back_never_starts_empty(env, tmp_path):
+def test_moving_data_to_the_node_and_back_never_starts_empty(env, tmp_path, monkeypatch):
     app_id, nfs = _local_app(env, "lp5"), tmp_path / "lp5"
     (nfs / "data").mkdir(parents=True)
     (nfs / "data" / "app.db").write_text("x")
@@ -1025,7 +1025,17 @@ def test_moving_data_to_the_node_and_back_never_starts_empty(env, tmp_path):
     # A rollback to the manifest from before the move.
     status, log, stack = _local_deploy(env, tmp_path, app_id, "persist: [data]\n")
     assert (status, stack) == ("failed", None) and "on the disk of node node1" in log
-    (nfs / "data" / "app.db").write_text("x")                                # copied back
+    (nfs / "data" / "app.db").write_text("x")                                # half a copy
+    for dirs in ("persist: [data]\n", "persist: [./data/]\n", "persist: [data/db]\n", ""):
+        status, _, stack = _local_deploy(env, tmp_path, app_id, dirs)
+        assert (status, stack) == ("failed", None), dirs
+    (nfs / "data" / ".koyra-on-nfs").touch()                                 # a whole one
+    # The deploy fails and swarm keeps the old tasks, so node1 still counts.
+    with monkeypatch.context() as m:
+        m.setattr(Deployer, "_wait_converged", lambda *a: (_ for _ in ()).throw(RuntimeError("crash")))
+        assert _local_deploy(env, tmp_path, app_id, "persist: [data]\n")[0] == "failed"
+    with env["db"].session() as s:
+        assert s.get(AppLocalData, app_id).node == "node1"
     assert _local_deploy(env, tmp_path, app_id, "persist: [data]\n")[0] == "live"
     with env["db"].session() as s:
         assert s.get(AppLocalData, app_id) is None                           # free to move again
@@ -1042,7 +1052,8 @@ def test_deleting_an_app_forgets_where_its_data_was(client, env):
 
 
 @pytest.mark.parametrize("line", ["persist_local: [/data]", "persist_local: [..]", "persist_local: [a/b]",
-                                  "persist_local: [a, a]", "persist: [data]\npersist_local: [data]"])
+                                  "persist_local: [a, a]", "persist: [data]\npersist_local: [data]",
+                                  "persist: [./data/]\npersist_local: [data]"])
 def test_persist_local_refuses_bad_directories(line):
     with pytest.raises(ValueError, match="persist_local"):
         parse_manifest(f"name: x\nstart: run\n{line}\n")

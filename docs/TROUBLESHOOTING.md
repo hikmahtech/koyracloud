@@ -153,12 +153,13 @@ back that disk up, so plan a copy of your own.
    refuses this deploy, because the files are still on the NFS, and its log prints the command that
    copies them. The app keeps running as before.
 3. Stop the app: `docker service scale koyra-<app>_<app>=0`, and the same for each worker.
-4. Run the printed command on the node. It copies nothing if the target already has files.
+4. Run the printed command on the node, and go on only when it says `COPIED`. `NOT COPIED` means the
+   node still has files from an earlier move. The log says how to remove them.
 5. Rename the old folder on the NFS, for example `data` to `data.old`. It is your backup.
 6. Deploy again. This also starts the app.
 
 koyracloud remembers the node. A later deploy that would start the app without these files, on another
-node or from an older commit with `persist:`, is refused, and the log says what to do. To change the
+node or from an older commit, is refused, and the log says what to do. To change the
 node, move the directory back to `persist:` first.
 
 Deleting an app leaves its volume (`koyra-<app>_koyra-local-…`) on the node. Remove it there with
