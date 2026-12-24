@@ -52,8 +52,9 @@ run on any node — nothing is pinned.
 - The base buildpack image (`python:3.12 + node:22 + git`) is the `FROM` for
   *generated* app images and serves static sites. Build it and push it into the
   instance registry with `bash deploy/runtime-image.sh`. `deploy.sh` and
-  `install.sh` do it too. Run it now and then: each generated app gets the newer
-  Python, Node and OS on its next deploy. An app with its own `Dockerfile` gets a
+  `install.sh` do it too. Run it with `--no-cache` now and then: each generated app
+  gets the newer Node and OS packages on its next deploy. Python is pinned by digest in
+  `runtime-image/Dockerfile`. An app with its own `Dockerfile` gets a
   newer base with **Rebuild** on its page.
   It's a build-time-only `FROM` — a **local-only** tag gets deleted by any
   `docker system prune` and every manifest build then fails with

@@ -262,14 +262,14 @@ def snapshot_active_deploys(db: Database, started_at: dt.datetime) -> dict[int, 
 
 
 def fail_orphaned_deploys(db: Database, build_timeout: int,
-                          snapshot: dict[int, int]) -> list[tuple[int, str]]:
+                          snapshot: dict[int, int]) -> list[tuple[int, str, bool, str]]:
     """Startup sweep: build threads die with their process. Mark failed every
     snapshot deploy that is still non-terminal and whose log has not grown since
-    the snapshot, and return one (app_id, ref) per app worth re-deploying:
+    the snapshot, and return one (app_id, ref, rebuild, image) per app worth re-deploying:
     auto_deploy on, the orphan younger than build_timeout, and no later deploy
     for the app that was not itself swept."""
     now = dt.datetime.now(dt.timezone.utc)
-    resume: dict[int, str] = {}
+    resume: dict[int, tuple[int, str, bool, str]] = {}
     with db.session() as s:
         rows = (s.query(Deploy).filter(Deploy.id.in_(list(snapshot)),
                                        Deploy.status.in_(ACTIVE_STATUSES))
@@ -291,9 +291,9 @@ def fail_orphaned_deploys(db: Database, build_timeout: int,
                      .filter(Deploy.app_id == d.app_id, Deploy.id > d.id,
                              ~Deploy.id.in_(orphan_ids)).first())
             if later is None:
-                resume[d.app_id] = d.ref
+                resume[d.app_id] = (d.app_id, d.ref, d.rebuild, d.image)
         s.commit()
-    return list(resume.items())
+    return list(resume.values())
 
 
 @dataclass
@@ -319,7 +319,7 @@ class Deployer:
                 self._locks[app_id] = lk
             return lk
 
-    def run_deploy(self, db: Database, deploy_id: int, rebuild: bool = False) -> None:
+    def run_deploy(self, db: Database, deploy_id: int) -> None:
         """Serialize deploys per app so concurrent deploys can't race the shared
         volume; different apps still deploy in parallel."""
         with db.session() as s:
@@ -328,7 +328,7 @@ class Deployer:
                 return
             app_id = d.app_id
         with self._lock_for(app_id):
-            self._run_deploy(db, deploy_id, rebuild)
+            self._run_deploy(db, deploy_id)
 
     @contextlib.contextmanager
     def exclusive(self, app_id: int) -> Iterator[bool]:
@@ -549,7 +549,7 @@ class Deployer:
                 pin.node = node
                 s.commit()
 
-    def _run_deploy(self, db: Database, deploy_id: int, rebuild: bool = False) -> None:
+    def _run_deploy(self, db: Database, deploy_id: int) -> None:
         """Execute a deploy end-to-end, updating the Deploy row as it goes."""
         with db.session() as s:
             deploy = s.get(Deploy, deploy_id)
@@ -558,6 +558,7 @@ class Deployer:
             app = deploy.app
             app_id = app.id
             app_name, repo_url, ref = app.name, app.repo_url, deploy.ref
+            rebuild, old_image = deploy.rebuild, deploy.image
             env_overrides = {e.key: e.value for e in app.env_vars}
             manifest_path = env_overrides.pop(MANIFEST_ENV, None)
             secrets_error = ""      # raised below, where it fails the deploy
@@ -747,13 +748,22 @@ class Deployer:
                     wanted = image
             # Skip the build only when an image with these inputs was already built
             # + pushed by a prior deploy: it's in the registry, so the redeploy is a
-            # pure swarm service deploy. The newest one, so a forced rebuild stays.
+            # pure swarm service deploy. First choice is the image of the old deploy
+            # to bring back, then the last one that went live (so a forced rebuild
+            # stays and a broken one does not), then the last one built.
+            def fits(tag):  # noqa: ANN001, ANN202 - a column
+                return (tag == wanted) | tag.startswith(f"{wanted}-", autoescape=True)
             with db.session() as s:
-                built = s.query(BuiltImage.tag).filter(
-                    BuiltImage.app_id == app_id,
-                    (BuiltImage.tag == wanted)
-                    | BuiltImage.tag.startswith(f"{wanted}-", autoescape=True),
-                ).order_by(BuiltImage.id.desc()).first()
+                last_live = s.query(Deploy.image).filter(
+                    Deploy.app_id == app_id, Deploy.status.in_(("live", "superseded")),
+                    fits(Deploy.image)).order_by(Deploy.id.desc()).limit(1).scalar()
+                last_built = s.query(BuiltImage.tag).filter(
+                    BuiltImage.app_id == app_id, fits(BuiltImage.tag),
+                ).order_by(BuiltImage.id.desc()).limit(1).scalar()
+            # Other build values since then: that image does not fit any more.
+            if not (old_image == wanted or old_image.startswith(f"{wanted}-")):
+                old_image = ""
+            built = old_image or last_live or last_built
             flags: tuple[str, ...] = ()
             if rebuild:
                 # A new tag, or swarm and the wait below would not see a change.
@@ -762,7 +772,7 @@ class Deployer:
                 flags = ("--no-cache",) if on_runtime else ("--no-cache", "--pull")
                 emit("[koyra] rebuild: no cache, newest base image")
             if built and not rebuild:
-                image = built.tag
+                image = built
                 emit(f"[koyra] {commit[:12]} (build {args_hash}) already in the "
                      "registry → reusing the image (no rebuild)")
             else:
@@ -860,8 +870,8 @@ class Deployer:
                  "WHERE app_id = :a AND status = 'live' AND id != :i",
                  {"a": app_id, "i": deploy_id}),
                 ("UPDATE deploys SET log = COALESCE(log, '') || :l, "
-                 "status = 'live' WHERE id = :i",
-                 {"l": "[koyra] deploy complete — live\n", "i": deploy_id})))
+                 "status = 'live', image = :g WHERE id = :i",
+                 {"l": "[koyra] deploy complete — live\n", "g": image, "i": deploy_id})))
             # Brand-new pinned app: record the node swarm just placed it on, so
             # future deploys carry the constraint. Swarm assigns the node at
             # schedule time (before the container is up), but `service ps` can lag

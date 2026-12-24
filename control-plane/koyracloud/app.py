@@ -143,12 +143,12 @@ def create_app(
     # Disable FastAPI's built-in Swagger/OpenAPI routes so the SPA owns /docs.
     app = FastAPI(title="koyracloud", docs_url=None, redoc_url=None, openapi_url=None)
 
-    def schedule(deploy_id: int, rebuild: bool = False) -> None:
+    def schedule(deploy_id: int) -> None:
         if run_async:
-            threading.Thread(target=deployer.run_deploy, args=(db, deploy_id, rebuild),
+            threading.Thread(target=deployer.run_deploy, args=(db, deploy_id),
                              daemon=True).start()
         else:
-            deployer.run_deploy(db, deploy_id, rebuild)
+            deployer.run_deploy(db, deploy_id)
 
     def launch_cron(cron_job_id: int) -> int | None:
         """Start a cron job now. The run is recorded before this returns its id;
@@ -1496,12 +1496,13 @@ def create_app(
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login)
             ref = (body.ref if body and body.ref else None) or obj.branch
-            d = Deploy(app_id=obj.id, ref=ref, status="pending")
+            d = Deploy(app_id=obj.id, ref=ref, status="pending",
+                       rebuild=bool(body and body.rebuild))
             s.add(d)
             s.commit()
             deploy_id = d.id
             out = DeployOut.model_validate(d)
-        schedule(deploy_id, rebuild=bool(body and body.rebuild))
+        schedule(deploy_id)
         return out
 
     @app.get("/api/deploys/{deploy_id}", response_model=DeployOut)
@@ -1560,7 +1561,7 @@ def create_app(
             target = s.get(Deploy, body.deploy_id)
             if target is None or target.app_id != obj.id or not target.commit:
                 raise HTTPException(status_code=400, detail="invalid rollback target")
-            d = Deploy(app_id=obj.id, ref=target.commit, status="pending")
+            d = Deploy(app_id=obj.id, ref=target.commit, status="pending", image=target.image)
             s.add(d)
             s.commit()
             deploy_id = d.id
@@ -1647,10 +1648,11 @@ def create_app(
         def _orphan_sweep() -> None:
             time.sleep(settings.orphan_sweep_delay)
             try:
-                for app_id, ref in fail_orphaned_deploys(
+                for app_id, ref, rebuild, image in fail_orphaned_deploys(
                         db, settings.build_timeout, sweep_snapshot):
                     with db.session() as s:
-                        d = Deploy(app_id=app_id, ref=ref, status="pending")
+                        d = Deploy(app_id=app_id, ref=ref, status="pending",
+                                   rebuild=rebuild, image=image)
                         s.add(d)
                         s.commit()
                         new_id = d.id

@@ -798,7 +798,7 @@ def test_sweep_fails_orphans_and_resumes_auto_deploy_once(env):
     o2 = _add_deploy(db, a, "pending")
     ob = _add_deploy(db, b, "deploying")
     live = _add_deploy(db, b, "live")
-    assert _sweep(db) == [(a, "main")]
+    assert _sweep(db) == [(a, "main", False, "")]
     with db.session() as s:
         for i in (o1, o2, ob):
             d = s.get(Deploy, i)

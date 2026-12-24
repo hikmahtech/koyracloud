@@ -33,9 +33,9 @@ except (ValueError, TypeError):
     pass
 
 
-# A missing file of these types is a 404, also in SPA mode: a browser that gets
+# In auto mode a missing file of these types is a 404: a browser that gets
 # index.html as a script or an image shows a broken page with a 200. A list, since
-# a route may have a dot (/users/jane.doe).
+# a route may have a dot (/users/jane.doe). `spa: true` still answers everything.
 ASSET_EXTS = {
     ".js", ".mjs", ".css", ".map", ".json", ".webmanifest", ".wasm", ".xml", ".txt", ".pdf",
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif", ".ico", ".mp3", ".mp4", ".webm",
@@ -69,7 +69,7 @@ class Handler(SimpleHTTPRequestHandler):
         """(file, status) to serve, or None for a bare 404. A direct file match
         is 200; with no match we fall back per SPA mode: force-SPA -> index/200,
         force-404 -> 404.html/404 (else bare), auto -> 404.html/404 when present
-        else index/200 (preserving the old SPA behaviour)."""
+        else index/200, but 404 for a missing asset (ASSET_EXTS)."""
         rel = self._rel()
         target = (self.root / rel).resolve()
         # containment: stay inside root
@@ -82,7 +82,7 @@ class Handler(SimpleHTTPRequestHandler):
         index = self.root / "index.html"
         notfound = self.root / "404.html"
         asset = os.path.splitext(rel)[1].lower() in ASSET_EXTS
-        if SPA is True and not asset:
+        if SPA is True:
             return (index, 200) if index.is_file() else None
         if SPA is False:
             return (notfound, 404) if notfound.is_file() else None

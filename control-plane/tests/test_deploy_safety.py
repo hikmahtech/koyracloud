@@ -41,7 +41,7 @@ def _deploy(client):
 
 @pytest.mark.parametrize("match", [
     lambda sql, p: sql.startswith("UPDATE deploys"),
-    lambda sql, p: "'live' WHERE" in sql,
+    lambda sql, p: "status = 'live', image" in sql,
     lambda sql, p: "finished_at" in sql and sql.startswith("UPDATE"),
     lambda sql, p: sql.startswith("INSERT INTO built_images"),
 ])

@@ -86,6 +86,15 @@ class Database:
                     with self.engine.begin() as conn:
                         conn.execute(text(f"ALTER TABLE users ADD COLUMN {col} {typ}"))
 
+        # deploys gained the image and the rebuild mark after release.
+        if "deploys" in insp.get_table_names():
+            d_cols = {c["name"] for c in insp.get_columns("deploys")}
+            for col, typ in (("image", "VARCHAR(255) DEFAULT '' NOT NULL"),
+                             ("rebuild", "BOOLEAN DEFAULT FALSE NOT NULL")):
+                if col not in d_cols:
+                    with self.engine.begin() as conn:
+                        conn.execute(text(f"ALTER TABLE deploys ADD COLUMN {col} {typ}"))
+
         # cron_jobs gained the alert mark after its release.
         if "cron_jobs" in insp.get_table_names() and "alerted" not in {
                 c["name"] for c in insp.get_columns("cron_jobs")}:

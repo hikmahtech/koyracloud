@@ -123,9 +123,13 @@ def test_a_directory_redirects_to_its_slash(serve, tmp_path):
     assert r.status_code == 301 and r.headers["location"] == "/docs/"
 
 
-@pytest.mark.parametrize("spa", [None, True])
-def test_a_missing_asset_is_a_404_but_a_route_with_a_dot_is_not(serve, spa):
-    base = serve({"index.html": INDEX}, spa=spa)
+def test_spa_true_answers_a_route_that_looks_like_a_file(serve):
+    base = serve({"index.html": INDEX}, spa=True)
+    assert httpx.get(base + "/files/readme.txt").status_code == 200
+
+
+def test_a_missing_asset_is_a_404_but_a_route_with_a_dot_is_not(serve):
+    base = serve({"index.html": INDEX})
     for path in ("/app.js", "/img/logo.PNG?v=1"):
         assert httpx.get(base + path).status_code == 404
     for path in ("/users/jane.doe", "/v1.2", "/about"):
