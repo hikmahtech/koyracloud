@@ -1,4 +1,4 @@
-// Async blog source: Payload (posts_koyracloud) first, local POSTS fill the rest.
+// Async blog source: Payload (posts_koyracloud) and local POSTS, newer copy per slug.
 // PAYLOAD_URL unset => local POSTS returned untouched (identical to the old build).
 import { POSTS } from "./index.js";
 
@@ -31,10 +31,16 @@ export function mapPayloadDoc(d) {
   return post;
 }
 
-// Payload wins on slug; local fills the rest; newest first.
-export function mergePosts(payloadPosts, local) {
+// When both have a post, the copy changed last is used: the local `updated` against
+// the day Payload saved its doc (`savedOn`, by slug). Payload wins a tie. Payload has
+// no `related`, so that always comes from the local entry. Newest first.
+export function mergePosts(payloadPosts, local, savedOn = {}) {
   const bySlug = new Map(local.map((p) => [p.slug, p]));
-  for (const p of payloadPosts) bySlug.set(p.slug, p);
+  for (const p of payloadPosts) {
+    const mine = bySlug.get(p.slug);
+    if (mine?.updated && savedOn[p.slug] && mine.updated > savedOn[p.slug]) continue;
+    bySlug.set(p.slug, mine?.related ? { ...p, related: mine.related } : p);
+  }
   return [...bySlug.values()].sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }
 
@@ -53,7 +59,8 @@ export async function loadPosts({ env = process.env, fetchImpl = globalThis.fetc
       .map(mapPayloadDoc)
       .filter(Boolean);
     if (!mapped.length) return { posts: local, fromPayload: false };
-    return { posts: mergePosts(mapped, local), fromPayload: mapped.length > 0 };
+    const savedOn = Object.fromEntries(docs.map((d) => [d?.slug, String(d?.updatedAt || "").slice(0, 10)]));
+    return { posts: mergePosts(mapped, local, savedOn), fromPayload: true };
   } catch (e) {
     console.warn(`[blog] Payload unavailable, using local posts: ${e.message}`);
     return { posts: local, fromPayload: false };

@@ -47,6 +47,8 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **Blog corrections reach the site** — when Payload also has a post, the copy that changed last is
+  used. Before, Payload always won, so changes to a post's file were built but never shown (#172).
 - **A lost alert is no longer silent** — a failed email is retried, logged and shown on the app's
   Settings tab, and the deploy log says whether the `notify.on_failure` webhook was delivered. Both
   count in `koyracloud_alerts_failed_total`. `PUT /api/apps/{id}/notify` without `notify_email` is now

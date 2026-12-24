@@ -39,7 +39,7 @@ Every feature I said no to bought simplicity somewhere else:
 
 - **No multi-tenant isolation of untrusted code.** It's a single-operator platform for trusted code. That one assumption deletes an enormous amount of sandboxing, quota, and security surface.
 - **No autoscaling, no preview-per-PR environments, no managed databases, no billing.** Each of those is a product in its own right. None of them are why I built this.
-- **No Kubernetes.** A homelab is one to a few nodes. Swarm's simplicity is a feature, not a limitation, at that scale.
+- **No Kubernetes.** A homelab is one to a few nodes. Swarm's simplicity is a feature, not a limitation, at that scale. [Docker Swarm vs Kubernetes for a homelab](/blog/docker-swarm-vs-kubernetes-homelab) has the full comparison.
 
 The non-goals list in the README is longer than some of the feature lists, and that's on purpose.
 
