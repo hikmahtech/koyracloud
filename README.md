@@ -86,7 +86,7 @@ Full reference: the **Docs** in-app (`/docs`) or [`examples/`](examples/).
 the control plane uses, no checkout required:
 
 ```bash
-uvx --from "git+https://github.com/hikmahtech/koyracloud#subdirectory=control-plane" koyra validate
+uvx --from "git+https://github.com/hikmahtech/koyracloud#subdirectory=control-plane" koyra validate --strict
 ```
 
 ## Background workers, cron & Redis

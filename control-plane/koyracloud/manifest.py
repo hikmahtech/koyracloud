@@ -8,11 +8,12 @@ the app wants the shared Redis bus.
 """
 from __future__ import annotations
 
+import difflib
 import re
 
 import yaml
 from croniter import croniter
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # A worker/cron name becomes a Swarm service-name suffix, so keep it a strict
 # DNS label (same rule the API enforces on app names).
@@ -29,7 +30,19 @@ def _valid_proc_name(v: str) -> str:
     return v
 
 
-class Worker(BaseModel):
+class _Section(BaseModel):
+    """Keeps unknown keys, so that ``unknown_keys`` can report them. The next
+    release refuses them (#93)."""
+    model_config = ConfigDict(extra="allow")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _text_keys(cls, data):
+        # YAML reads `on:` as True, and pydantic refuses to keep such a key.
+        return {str(k): v for k, v in data.items()} if isinstance(data, dict) else data
+
+
+class Worker(_Section):
     """An always-on background process run from the app's image — no HTTP port,
     no Traefik router. One Swarm service per worker."""
     name: str
@@ -57,7 +70,7 @@ class Worker(BaseModel):
         return v
 
 
-class CronJob(BaseModel):
+class CronJob(_Section):
     """A command run from the app's image on a schedule (5-field cron, UTC),
     launched to completion each tick by the control-plane scheduler."""
     name: str
@@ -81,7 +94,7 @@ class CronJob(BaseModel):
         return v
 
 
-class Notify(BaseModel):
+class Notify(_Section):
     """Where to push deploy-failure signals (issue #61). ``on_failure`` is a
     machine-readable webhook: on a failed deploy koyracloud POSTs failure JSON
     to it best-effort (the structured sibling of the email alert)."""
@@ -95,7 +108,7 @@ class Notify(BaseModel):
         return v
 
 
-class Manifest(BaseModel):
+class Manifest(_Section):
     name: str
     runtime: str = "python+node"
     subdomain: str = ""               # full host; if blank, control plane derives one
@@ -200,3 +213,20 @@ def parse_manifest(text: str) -> Manifest:
     if not isinstance(data, dict):
         raise ValueError("manifest must be a YAML mapping")
     return Manifest.model_validate(data)
+
+
+def unknown_keys(manifest: Manifest) -> list[str]:
+    """One line for each key that koyracloud does not know. Such a key does
+    nothing: `worker:` for `workers:` removes the workers of the app."""
+    sections: list[tuple[str, _Section]] = [("", manifest)]
+    sections += [(f"workers.{w.name}.", w) for w in manifest.workers]
+    sections += [(f"cron.{c.name}.", c) for c in manifest.cron]
+    if manifest.notify:
+        sections.append(("notify.", manifest.notify))
+    lines = []
+    for where, section in sections:
+        for key in map(str, section.model_extra or {}):
+            close = difflib.get_close_matches(key.lower(), type(section).model_fields, 1)
+            lines.append(f"unknown key {where + key!r} is ignored"
+                         + (f". Did you mean {close[0]!r}?" if close else ""))
+    return lines
