@@ -174,7 +174,8 @@ def test_every_tool_against_the_real_control_plane(live):
         assert hidden not in everything
 
     called = set(live["seen"])
-    assert called == auth.TOKEN_SCOPES["read"] - {("GET", "/api/deploys/{deploy_id}")}
+    assert called == auth.TOKEN_SCOPES["read"] - {
+        ("GET", "/api/deploys/{deploy_id}"), ("GET", "/api/apps/{app_id}")}
     # A refused call is stored; there must be none.
     events = live["scoped"]["as_user"]("operator").get("/api/tokens/events").json()
     assert events["refused"] == 0 and events["events"] == []

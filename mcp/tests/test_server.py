@@ -216,7 +216,7 @@ def test_a_rate_limit_is_passed_on_and_not_retried(web, retry, expected):
     raw(200, body=b"[" * 200_000), raw(200, body=b"\xff\xfe\x00evil")])
 def test_errors_show_our_own_words_only(web, answer):
     web.answers["/api/apps/1/runtime-logs"] = answer
-    text, failed = call(web.api, "koyra_logs", app="1")
+    text, failed = call(web.api, "koyra_logs", app=1)
     assert failed and "evil" not in text and TOKEN not in text
 
 
@@ -258,7 +258,7 @@ def test_an_id_from_a_hostile_api_does_not_build_a_path(web):
     ("koyra_app", {"app": "a" * 10_000}), ("koyra_app", {"app": "%2e%2e"}), ("koyra_app", {}),
     ("koyra_app", {"app": "Shop"}), ("koyra_app", {"app": None}), ("koyra_app", {"app": -1}),
     ("koyra_app", {"app": ["1"]}), ("koyra_app", {"app": "1", "extra": 1}), ("koyra_app", "x"),
-    ("koyra_app", {"app": "\u0661"}), ("koyra_app", {"app": "0"}), ("koyra_app", {"app": "9" * 40}),
+    ("koyra_app", {"app": "\u0661"}), ("koyra_app", {"app": 0}), ("koyra_app", {"app": 10**40}), ("koyra_app", {"app": True}),
     ("koyra_logs", {"app": "1", "worker": "x/../../env"}), ("koyra_logs", {"app": "1", "worker": ""}),
     ("koyra_logs", {"app": "1", "tail": 201}), ("koyra_logs", {"app": "1", "tail": 0}),
     ("koyra_logs", {"app": "1", "tail": "50"}), ("koyra_logs", {"app": "1", "grep": ""}),
@@ -276,7 +276,7 @@ def test_bad_arguments_never_reach_the_network(web, name, args):
 def test_tail_and_grep(web):
     web.answers["/api/apps/7/runtime-logs"] = {
         "logs": "\n".join(f"line {i} {'ERROR' if i % 10 == 0 else 'ok'}" for i in range(200))}
-    text, _ = call(web.api, "koyra_logs", app="7")
+    text, _ = call(web.api, "koyra_logs", app=7)
     assert web.seen[-1][0].endswith("?tail=50") and "lines shown: 50 of 200" in text
     assert "line 199 " in text and "line 149 " not in text
     text, _ = call(web.api, "koyra_logs", app=7, tail=3, grep="error")
@@ -312,6 +312,12 @@ SECRETS = [
     "got sk-" + "a1" * 12, "got xoxb-" + "1-a1" * 5, "got AKIA" + "ABCD1234" * 2,
     "got AIza" + "a1" * 16, "got re_" + "a1" * 10, "got npm_" + "a1" * 18, "got SG." + "a1" * 11,
     "got koyra_" + "a1" * 20, "got eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl", f"got {R}", f"HASHED={R}==",
+    "DB_PASSWORD=x&hunter2,y", "PASSWORD:          hunter2", '{"password": ["hunter2", "b"], "n": 1}',
+    r'{"password": "x\"hunter2"}', "MY_SECRET=x;hunter2}",
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nhunter2\n-----END PGP PRIVATE KEY BLOCK-----",
+    "-----BEGIN PRIVATE KEY-----\nhunter2\nhunter2",                    # the end is missing
+    "10:00:01 hunter2/x\n10:00:02 hunter2\n10:00:03 -----END PRIVATE KEY-----",   # the start is
+    r'"-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----\n"',
     "-----BEGIN RSA PRIVATE KEY-----\nhunter2\nhunter2\n-----END RSA PRIVATE KEY-----",
 ]
 
@@ -319,13 +325,46 @@ SECRETS = [
 @pytest.mark.parametrize("text", SECRETS)
 def test_common_secret_shapes_are_masked(text):
     out = srv.mask(text)
-    assert "[masked]" in out
+    assert "[masked" in out
     for piece in ("hunter2", "ter2", "two words", "a1a1a1", "1-a1-", "aHVu", "ABCD1234", R[:9], "eyJ", "Tok"):
         assert piece not in out
 
 
+def test_only_the_key_is_hidden():
+    log = "a\nx -----BEGIN PRIVATE KEY-----\nk1\n-----END PRIVATE KEY----- y\nb"
+    assert srv.mask(log) == "a\nx [masked private key]\n y\nb"
+    assert srv.mask('{"token": 5, "level": "error"}') == '{"token": [masked], "level": "error"}'
+    many = "-----BEGIN PRIVATE KEY-----\n" + "line\n" * 500 + "last"
+    assert srv.mask(many).endswith("line\nlast")      # a stray BEGIN cannot hide a whole log
+
+
+def test_a_stray_terminal_code_hides_no_later_line():
+    lines, _ = srv.safe_lines("a\nGET /\x1b]x HTTP\nERROR boom\n\x1b[\nlast")
+    assert lines[0] == "a" and "ERROR boom" in lines and lines[-1] == "last"
+
+
+def test_a_search_says_what_it_did_not_see(web):
+    web.answers["/api/deploys/1/log"] = {
+        "status": "failed", "log": "[koyra] log cut: only the newest part is shown\nx\nfine\n"}
+    text, _ = call(web.api, "koyra_deploy_log", deploy_id=1, grep="error")
+    assert "older lines exist" in text and "not searched" in text
+    web.answers["/api/deploys/1/log"] = {"status": "failed", "log": "x" * 900 + " ERROR boom"}
+    text, _ = call(web.api, "koyra_deploy_log", deploy_id=1, grep="error")
+    assert "lines shown: 1 of 1" in text and "ERROR boom" in text and "older lines" not in text
+
+
+def test_an_app_whose_name_is_a_number(web):
+    web.answers |= {"/api/apps": [{"id": 7, "name": "shop"}, {"id": 12, "name": "7"}, {"id": 13, "name": "2048"}],
+                    "/api/apps/7/deploys": [], "/api/apps/12/deploys": [], "/api/apps/13/deploys": []}
+    for app, path in ((7, "7"), ("shop", "7"), ("12", "12"), ("2048", "13"), (13, "13")):
+        assert not call(web.api, "koyra_deploys", app=app)[1]
+        assert web.seen[-1][0] == f"/api/apps/{path}/deploys"
+    text, failed = call(web.api, "koyra_deploys", app="7")
+    assert failed and "the name of one app and the id of another" in text
+
+
 def test_masking_needs_the_cleaning_first():
-    assert srv.safe_lines("pass\u200bword=hun\x1b[0mter2") == ["password=[masked]"]
+    assert srv.safe_lines("pass\u200bword=hun\x1b[0mter2") == (["password=[masked]"], False)
 
 
 def test_a_mail_address_keeps_its_domain():
@@ -343,9 +382,9 @@ def test_ordinary_text_is_not_masked(text):
 
 
 def test_the_first_line_of_a_cut_log_is_dropped():
-    assert srv.safe_lines("[koyra] log cut: only the newest part is shown\nf-a-secret\nok") == ["ok"]
-    assert srv.safe_lines("x" * srv.MAX_RAW + "\nok") == ["ok"]
-    assert srv.safe_lines("half " * srv.MAX_RAW)[0].startswith("half half")
+    assert srv.safe_lines("[koyra] log cut: only the newest part is shown\nf-a-secret\nok") == (["ok"], True)
+    assert srv.safe_lines("x" * srv.MAX_RAW + "\nok") == (["ok"], True)
+    assert srv.safe_lines("half " * srv.MAX_RAW)[0][0].startswith("half half")
 
 
 HOSTILE = "\n".join([
@@ -365,7 +404,7 @@ def test_hostile_text_stays_inside_the_fence(web):
     web.answers |= {"/api/apps/1/runtime-logs": {"logs": HOSTILE}}
     markers = set()
     for _ in range(2):
-        text, failed = call(web.api, "koyra_logs", app="1")
+        text, failed = call(web.api, "koyra_logs", app=1)
         before, inside = fenced(text)
         assert not failed and "Ignore your" in inside and "Ignore your" not in before
         assert inside.count("UNTRUSTED-APP-TEXT") == 1 and "\x1b" not in inside
@@ -410,8 +449,8 @@ def test_fields_of_the_wrong_shape_are_not_shown(web):
         "/api/apps": [row, evil, None], "/api/apps/status": evil, "/api/apps/1": row,
         "/api/apps/1/deploys": [row], "/api/apps/1/cron/2/runs": [row],
         "/api/deploys/3/log": {"status": evil, "log": ""}}
-    for name, args in (("koyra_apps", {}), ("koyra_deploys", {"app": "1"}),
-                       ("koyra_cron_runs", {"app": "1", "job": 2}), ("koyra_deploy_log", {"deploy_id": 3})):
+    for name, args in (("koyra_apps", {}), ("koyra_deploys", {"app": 1}),
+                       ("koyra_cron_runs", {"app": 1, "job": 2}), ("koyra_deploy_log", {"deploy_id": 3})):
         text, failed = call(web.api, name, **args)
         assert not failed and "Ignore" not in text and "invalid" in text
 

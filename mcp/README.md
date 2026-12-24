@@ -126,7 +126,7 @@ a minute and 200 a day. The server never retries a call; it passes "wait N secon
 
 It protects against:
 
-- **Changes.** It can only send GET requests to 13 fixed routes. The control plane refuses the rest.
+- **Changes.** It can only send GET requests to 12 fixed routes. The control plane refuses the rest.
 - **Losing the token.** It is read only from the file, sent only to the address in `mcp-url`, over
   checked TLS. Redirects are refused and proxy settings are ignored. It is never in a result or error.
 - **Tricks in the text.** Terminal codes and hidden characters are removed. Logs, errors and names from
