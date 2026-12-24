@@ -40,6 +40,7 @@ export const removeAllowedUser = (login) => del(`/allowed-users/${encodeURICompo
 export const listApiTokens = () => get("/tokens");
 export const listTokenEvents = () => get("/tokens/events");
 export const createApiToken = (body) => post("/tokens", body);
+export const setTokenExpiry = (id, days) => patch(`/tokens/${id}`, { expires_in_days: days });
 export const revokeApiToken = (id) => del(`/tokens/${id}`);
 export const listApps = () => get("/apps");
 export const getAppsStatus = () => get("/apps/status");

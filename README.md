@@ -179,7 +179,7 @@ apps can opt in to pinning — see [ARCHITECTURE.md](docs/ARCHITECTURE.md)).
   Team page see the apps they own or were added to as **members**.
 - **API tokens for scripts** — admins create service tokens on the Team page and call
   the API with `Authorization: Bearer <token>`; an `admin` token acts as an admin, a
-  `read` token only sees apps, deploys and logs, and expires within 90 days
+  `read` token only sees apps, deploys and logs, and either can have an expiry
   ([`docs/PERMISSIONS.md`](docs/PERMISSIONS.md) §10).
 - **Read-only MCP server** — lets Claude Code or another AI client see apps, deploys and logs
   with a `read` token, and change nothing ([`mcp/README.md`](mcp/README.md)).

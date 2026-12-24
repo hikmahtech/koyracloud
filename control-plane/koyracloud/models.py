@@ -350,7 +350,7 @@ class ApiToken(Base):
     # "admin" or a key of auth.TOKEN_SCOPES. The default "" is refused, so a row
     # written without a scope by mistake is useless, not an admin.
     scope: Mapped[str] = mapped_column(String(16), default="", server_default="")
-    # Required for every scope but admin. Null on an admin token: no expiry.
+    # Null: no expiry.
     expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     # "" = every app, else a JSON list of the app ids the token may see. "[]" is
     # no app at all: deleting a token's last app must not open up the others.

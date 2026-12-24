@@ -34,7 +34,7 @@ from koyracloud.models import (AllowedUser, ApiToken, ApiTokenEvent, App, AppAna
                                 AppNotify, AppPin, AppRedis, CronJob, CronRun, Deploy,
                                 Domain, DomainCert, EnvVar, Hit, Secret, User,
                                 Waitlist)
-from koyracloud.schemas import (AllowedUserIn, ApiTokenIn, AppCreate, AppOut, AppUpdate,
+from koyracloud.schemas import (AllowedUserIn, ApiTokenExpiryIn, ApiTokenIn, AppCreate, AppOut, AppUpdate,
                                 DeployOut, DeployTrigger, DnsRecord, DomainIn,
                                 DomainOut, EnvVarIn, AnalyticsIn, NotifyIn, RollbackRequest, SecretIn,
                                 WaitlistIn, strip_url_login, utc_iso)
@@ -217,8 +217,7 @@ def create_app(
         """Why this token is refused whatever it calls, or ""."""
         if t.revoked_at is not None:
             return "invalid or revoked token"
-        if t.scope != auth.ADMIN_SCOPE and (
-                t.scope not in auth.TOKEN_SCOPES or t.expires_at is None):
+        if t.scope != auth.ADMIN_SCOPE and t.scope not in auth.TOKEN_SCOPES:
             return "token has no valid scope"
         if t.expires_at is not None and _aware(t.expires_at) <= dt.datetime.now(dt.timezone.utc):
             return "token expired"
@@ -740,6 +739,9 @@ def create_app(
         return Response(status_code=204)
 
     # ----- service tokens (admin-managed; the token is shown once) ---------
+    def _expiry(days: int | None) -> dt.datetime | None:
+        return dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days) if days else None
+
     def _token_out(t: ApiToken) -> dict:
         return {"id": t.id, "name": t.name, "created_by": t.created_by,
                 "created_at": utc_iso(t.created_at), "last_used_at": utc_iso(t.last_used_at),
@@ -785,17 +787,31 @@ def create_app(
             # app is created with it later.
             if s.query(App).filter(App.id.in_(app_ids)).count() != len(app_ids):
                 raise HTTPException(status_code=400, detail="unknown app in app_ids")
-            days = body.expires_in_days
             t = ApiToken(name=body.name, scope=body.scope, created_by=login,
                          token_sha256=auth.hash_api_token(token, body.scope),
-                         expires_at=(dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
-                                     if days else None),
+                         expires_at=_expiry(body.expires_in_days),
                          app_ids=json.dumps(app_ids) if app_ids else "")
             s.add(t)
             s.commit()
             out = _token_out(t)
         logging.warning("api token %s (%s) created by %s", body.name, body.scope, login)
         return {**out, "token": token}
+
+    @app.patch("/api/tokens/{token_id}")
+    def set_token_expiry(token_id: int, body: ApiTokenExpiryIn, login: str = HumanAdminAuth):
+        """Also makes an expired token work again. A revoked one stays revoked."""
+        with db.session() as s:
+            t = s.get(ApiToken, token_id)
+            if t is None:
+                raise HTTPException(status_code=404, detail="token not found")
+            if t.revoked_at is not None:
+                raise HTTPException(status_code=409, detail="this token is revoked")
+            t.expires_at = _expiry(body.expires_in_days)
+            s.commit()
+            out = _token_out(t)
+        logging.warning("api token %s expiry set to %s by %s", out["name"],
+                        out["expires_at"] or "never", login)
+        return out
 
     @app.delete("/api/tokens/{token_id}", status_code=204)
     def revoke_token(token_id: int, login: str = HumanAdminAuth):

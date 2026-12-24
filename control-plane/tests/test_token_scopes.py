@@ -60,6 +60,7 @@ READ_DENIED = {
     ("POST", "/api/apps/{app_id}/rollback"), ("POST", "/api/test-email"),
     ("POST", "/api/allowed-users"), ("DELETE", "/api/allowed-users/{member}"),
     ("POST", "/api/tokens"), ("DELETE", "/api/tokens/{token_id}"),
+    ("PATCH", "/api/tokens/{token_id}"),
 }
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 ENV_MARKER, SECRET_MARKER = "env-marker-31c7f0", "secret-marker-9ad2e4"
@@ -250,8 +251,7 @@ def test_deleting_a_tokens_last_app_does_not_open_the_rest(scoped):
 # ----- creating a token ------------------------------------------------------
 @pytest.mark.parametrize("body", [
     {}, {"scope": ""}, {"scope": "root"}, {"scope": None},
-    {"scope": "read"},                                     # no expiry
-    {"scope": "read", "expires_in_days": 91}, {"scope": "read", "expires_in_days": 0},
+    {"scope": "read", "expires_in_days": 3651}, {"scope": "read", "expires_in_days": 0},
     {"scope": "read", "expires_in_days": 30, "app_ids": []},   # none, or all?
     {"scope": "admin", "app_ids": [1]},                    # would not be enforced
 ])
@@ -281,7 +281,6 @@ def test_me_reports_scope_and_expiry(scoped):
 
 @pytest.mark.parametrize("change,status", [
     ({"expires_at": dt.datetime(2020, 1, 1)}, 401),
-    ({"expires_at": None}, 401),
     ({"revoked_at": dt.datetime(2020, 1, 1)}, 401),
     ({"scope": ""}, 401), ({"scope": "deploy"}, 401),
     ({"scope": "admin"}, 401),              # a changed column must not promote it
@@ -305,6 +304,33 @@ def test_admin_token_may_have_an_expiry(scoped):
         s.query(ApiToken).update({"expires_at": dt.datetime(2020, 1, 1)})
         s.commit()
     assert bot.get("/api/allowed-users").status_code == 401
+
+
+def test_expiry_is_optional_and_can_be_changed(scoped):
+    op = scoped["as_user"]("operator")
+    made = _token(scoped, expires_in_days=None)
+    bot = _bearer(scoped, made["token"])
+    url = f"/api/tokens/{made['id']}"
+    assert made["expires_at"] is None and bot.get("/api/apps").status_code == 200
+
+    out = op.patch(url, json={"expires_in_days": 7}).json()
+    left = dt.datetime.fromisoformat(out["expires_at"]) - dt.datetime.now(dt.timezone.utc)
+    assert dt.timedelta(days=6) < left <= dt.timedelta(days=7) and "token" not in out
+    with scoped["db"].session() as s:
+        s.query(ApiToken).update({"expires_at": dt.datetime(2020, 1, 1)})
+        s.commit()
+    assert bot.get("/api/apps").status_code == 401
+    assert op.patch(url, json={"expires_in_days": None}).json()["expires_at"] is None
+    assert bot.get("/api/apps").status_code == 200
+
+    for bad in ({}, {"expires_in_days": 0}, {"expires_in_days": 3651}):   # {} is not "never"
+        assert op.patch(url, json=bad).status_code == 422
+    admin_bot = _bearer(scoped, _token(scoped, name="ci", scope="admin")["token"])
+    assert admin_bot.patch(url, json={"expires_in_days": 7}).status_code == 403   # people only
+    assert op.patch("/api/tokens/999", json={"expires_in_days": 7}).status_code == 404
+    assert op.delete(url).status_code == 204
+    assert op.patch(url, json={"expires_in_days": None}).status_code == 409
+    assert bot.get("/api/apps").status_code == 401
 
 
 def test_a_release_from_before_scopes_does_not_know_a_read_token(scoped):
