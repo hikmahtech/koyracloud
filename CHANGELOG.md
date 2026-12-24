@@ -47,6 +47,17 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **"Unknown" instead of "offline"** — when docker does not answer, the API says 503 and the dashboard
+  shows "unknown". Before, every app looked offline and its workers seemed gone. A deploy keeps
+  waiting instead of failing (#91).
+- **The health check covers what a rollout needs** — `/api/health` answers 503 until docker has
+  answered once, and whenever the database cannot be read, so swarm can roll back a broken version.
+  A slow docker later does not restart the control plane (#100).
+- **An app whose service is gone counts as down.** Traefik's 404 used to count as up (#100).
+- **Cron jobs** — a job that times out keeps its error output (#86). A job that waits for a first live
+  deploy says so (#100).
+- **Cloudflare errors are logged and shown** — a domain that Cloudflare refused says so, instead of
+  showing the wrong DNS advice, and "verify" reports a failed check (#100).
 - **Deleting an app stops it first** — if docker cannot remove its services, the app stays in the
   dashboard and the API answers 502, so you can try again. Before, the app could vanish and keep
   running. A delete during a deploy is refused with 409 (#98).

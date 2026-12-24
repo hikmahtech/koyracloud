@@ -686,7 +686,7 @@ def test_services_overview_cached(monkeypatch):
     calls = []
 
     class _R:
-        stdout = "koyra-web_web\t1/1\n"
+        stdout, returncode = "koyra-web_web\t1/1\n", 0
 
     def fake_run(*a, **k):
         calls.append(1)

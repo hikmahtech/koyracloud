@@ -246,6 +246,7 @@ class DomainOut(BaseModel):
     # Cloudflare-for-SaaS custom-hostname status (defaults when CF isn't managing it)
     verified: bool = False      # cert is active at the edge
     ssl_status: str | None = None
+    problem: str = ""           # why the state or the records are not complete
     records: list[DnsRecord] = []  # CNAMEs the customer must add at their registrar
 
     model_config = {"from_attributes": True}

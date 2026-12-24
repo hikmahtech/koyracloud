@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -17,6 +18,11 @@ def _text(v: str | bytes | None) -> str:
     if v is None:
         return ""
     return v if isinstance(v, str) else v.decode(errors="replace")
+
+
+class DockerUnavailable(RuntimeError):
+    """Docker did not answer, so the state is unknown. Not the same as "nothing
+    runs", which is what an empty answer means (#91)."""
 
 
 LOG_CUT_NOTICE = "[koyra] log cut: only the newest part is shown\n"
@@ -62,6 +68,9 @@ class DockerControl(Protocol):
         service's update state ('' / updating / completed / paused /
         rollback_*), and recent task error strings (untruncated, including
         tasks swarm already gave up on)."""
+
+    def ping(self) -> None:
+        """Raises ``DockerUnavailable`` when the daemon does not answer."""
 
     def services_overview(self) -> dict:
         """One-shot {service_name: {running, desired}} for all services."""
@@ -173,26 +182,42 @@ class CLIDockerControl:
         lines.sort(key=lambda ln: ln.split(" ", 1)[0])
         return "\n".join(lines[-tail:])
 
+    def _ask(self, *args: str) -> str | None:
+        """The output of a read-only command. None if the service it asks about
+        does not exist; any other failure raises ``DockerUnavailable``."""
+        try:
+            r = subprocess.run([*self._base, *args], capture_output=True, text=True, timeout=15)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            raise DockerUnavailable(f"docker did not answer ({type(e).__name__})") from None
+        if r.returncode == 0:
+            return r.stdout or ""
+        err = (r.stderr or "").strip()
+        if re.search(r"no such service|service \S+ not found", err, re.I):
+            return None
+        raise DockerUnavailable(f"docker did not answer: {err[-300:] or f'exit {r.returncode}'}")
+
+    def ping(self) -> None:
+        self._ask("version", "--format", "{{.Server.Version}}")
+
     def service_status(self, service: str) -> dict:
-        desired = subprocess.run(
-            [*self._base, "service", "inspect", service, "--format",
-             "{{.Spec.Mode.Replicated.Replicas}}"
-             "||{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}"],
-            capture_output=True, text=True, timeout=15)
-        if desired.returncode != 0:
-            return {"exists": False, "running": 0, "desired": 0, "tasks": [],
-                    "update_state": "", "errors": []}
-        desired_s, _, update_state = (desired.stdout or "").strip().partition("||")
+        gone = {"exists": False, "running": 0, "desired": 0, "tasks": [],
+                "update_state": "", "errors": []}
+        desired = self._ask("service", "inspect", service, "--format",
+                            "{{.Spec.Mode.Replicated.Replicas}}"
+                            "||{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}")
+        if desired is None:
+            return gone
+        desired_s, _, update_state = desired.strip().partition("||")
         try:
             desired_n = int(desired_s or 0)
         except ValueError:
             desired_n = 0
-        ps = subprocess.run(
-            [*self._base, "service", "ps", service, "--no-trunc", "--format",
-             "{{.CurrentState}}||{{.DesiredState}}||{{.Error}}||{{.Node}}||{{.Image}}"],
-            capture_output=True, text=True, timeout=15)
+        ps = self._ask("service", "ps", service, "--no-trunc", "--format",
+                       "{{.CurrentState}}||{{.DesiredState}}||{{.Error}}||{{.Node}}||{{.Image}}")
+        if ps is None:      # removed since
+            return gone
         tasks, running, errors = [], 0, []
-        for line in ps.stdout.splitlines():
+        for line in ps.splitlines():
             parts = (line.split("||") + ["", "", "", "", ""])[:5]
             cur, des, err, node, img = parts
             # Task errors are collected from EVERY task, history included — a
@@ -222,11 +247,10 @@ class CLIDockerControl:
         now = time.monotonic()
         if self._overview_cache is not None and now - self._overview_ts < 5:
             return self._overview_cache
-        r = subprocess.run(
-            [*self._base, "service", "ls", "--format", "{{.Name}}\t{{.Replicas}}"],
-            capture_output=True, text=True, timeout=15)
+        # Raises when docker does not answer, so that is never cached.
+        listed = self._ask("service", "ls", "--format", "{{.Name}}\t{{.Replicas}}") or ""
         out: dict = {}
-        for line in r.stdout.splitlines():
+        for line in listed.splitlines():
             if "\t" not in line:
                 continue
             name, rep = line.split("\t", 1)
@@ -259,8 +283,9 @@ class CLIDockerControl:
         # (no host shell), so the only shell is the container's.
         args += [image, "sh", "-c", command]
         try:
-            r = subprocess.run([*self._base, *args], capture_output=True,
-                               text=True, timeout=timeout)
+            # One stream: errors stay in order, and a timeout keeps them too (#86).
+            r = subprocess.run([*self._base, *args], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             subprocess.run([*self._base, "rm", "-f", name],
                            capture_output=True, text=True, timeout=30)
@@ -270,4 +295,4 @@ class CLIDockerControl:
             raise TimeoutError(
                 f"cron job {name} did not finish within {timeout}s; "
                 f"output so far:\n{newest_part(out, 4000)}") from exc
-        return r.returncode, (r.stdout or "") + (r.stderr or "")
+        return r.returncode, r.stdout or ""

@@ -65,6 +65,9 @@ class FakeDocker:
         self.events.append("deploy")
         yield f"fake-deploy {stack}"
 
+    def ping(self):
+        pass
+
     def remove(self, stack):
         self.removed.append(stack)
         yield f"fake-rm {stack}"
