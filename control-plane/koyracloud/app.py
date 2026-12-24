@@ -34,7 +34,7 @@ from koyracloud.models import (AllowedUser, ApiToken, ApiTokenEvent, App, AppAna
                                 Waitlist)
 from koyracloud.schemas import (AllowedUserIn, ApiTokenIn, AppCreate, AppOut, AppUpdate,
                                 DeployOut, DeployTrigger, DnsRecord, DomainIn,
-                                DomainOut, EnvVarIn, RollbackRequest, SecretIn,
+                                DomainOut, EnvVarIn, NotifyIn, RollbackRequest, SecretIn,
                                 WaitlistIn, strip_url_login, utc_iso)
 from koyracloud.stack_render import auto_subdomain, worker_service_name
 
@@ -152,9 +152,10 @@ def create_app(
     def launch_cron(cron_job_id: int) -> None:
         args = (db, docker, settings, crypto, cron_job_id)
         if run_async:
-            threading.Thread(target=scheduler.launch, args=args, daemon=True).start()
+            threading.Thread(target=scheduler.launch, args=args,
+                             kwargs={"on_event": notify_event}, daemon=True).start()
         else:
-            scheduler.launch(*args)
+            scheduler.launch(*args, on_event=notify_event)
 
     def notify_event(app_id: int, event: str, detail: str = "") -> None:
         """Resolve recipient + app info and send an email (fire-and-forget)."""
@@ -171,7 +172,8 @@ def create_app(
         if not to:
             return
         threading.Thread(target=notifier.notify,
-                         args=(settings, to, event, name, detail, host), daemon=True).start()
+                         args=(settings, to, event, name, detail, host),
+                         kwargs={"stats": deployer.alerts}, daemon=True).start()
 
     if deployer.on_event is None:
         deployer.on_event = lambda aid, ev, detail, host: notify_event(aid, ev, detail)
@@ -451,7 +453,8 @@ def create_app(
         return Response(kmetrics.render(
                             db, redis_ping=ping,
                             redis_users_missing=_redis_users_missing if ping else None,
-                            backups=getattr(app.state, "backups", None)),
+                            backups=getattr(app.state, "backups", None),
+                            alerts_failed=deployer.alerts.failed),
                         media_type="text/plain; version=0.0.4")
 
     @app.get("/api/config")
@@ -590,6 +593,8 @@ def create_app(
         login, tok = auth.exchange_code(code, settings.github_client_id,
                                         settings.github_client_secret)
         if not access_allowed(login):
+            # An admin who wants to invite this person needs the login (#114).
+            logging.warning("sign-in refused: %s is not on the allowlist", login)
             raise HTTPException(status_code=403, detail=f"{login} is not allowed")
         with db.session() as s:
             u = s.query(User).filter_by(github_login=login).first()
@@ -646,8 +651,10 @@ def create_app(
             return {"sent": False, "reason": "RESEND_API_KEY not configured"}
         ok = notifier.send_email(
             settings, to, "koyracloud test email",
-            notifier._wrap("Test email", "If you got this, email alerts work. 🎉"))
-        return {"sent": ok, "from": settings.email_from}
+            notifier._wrap("Test email", "If you got this, email alerts work. 🎉"),
+            stats=deployer.alerts)
+        return {"sent": ok, "from": settings.email_from,
+                **({} if ok else {"reason": deployer.alerts.email_error})}
 
     # ----- team / access (admin-managed invite list) ----------------------
     @app.get("/api/allowed-users")
@@ -773,6 +780,7 @@ def create_app(
                       "New koyracloud waitlist signup",
                       notifier._wrap("New waitlist signup",
                                      f"{html.escape(body.email)} · {body.site_count} sites")),
+                kwargs={"stats": deployer.alerts, "retry_after": notifier.RETRY_AFTER},
                 daemon=True).start()
         return {"ok": True}
 
@@ -1266,11 +1274,13 @@ def create_app(
             n = obj.notify
             return {"owner_login": n.owner_login if n else "",
                     "notify_email": n.notify_email if n else "",
-                    "email_configured": bool(settings.resend_api_key)}
+                    "email_configured": bool(settings.resend_api_key),
+                    # Why the newest email from this instance failed; "" if it was sent.
+                    "email_error": deployer.alerts.email_error}
 
     @app.put("/api/apps/{app_id}/notify", status_code=204)
-    def set_notify(app_id: int, body: dict, login: str = Auth):
-        email = (body.get("notify_email") or "").strip()
+    def set_notify(app_id: int, body: NotifyIn, login: str = Auth):
+        email = body.notify_email.strip()
         if email and not _EMAIL_RE.match(email):
             raise HTTPException(status_code=422, detail="invalid email")
         with db.session() as s:
@@ -1508,7 +1518,7 @@ def create_app(
     # Cron scheduler: launch due jobs as Swarm run-to-completion jobs each tick.
     if run_async and settings.cron_enabled:
         scheduler.CronScheduler(db, docker, settings, crypto,
-                                settings.cron_tick_seconds).start()
+                                settings.cron_tick_seconds, on_event=notify_event).start()
 
     # One-shot backfill of Cloudflare custom hostnames for pre-existing custom
     # domains (run off-thread so a slow/unreachable CF API never blocks boot).

@@ -3,6 +3,9 @@ it's safe to wire everywhere and switch on later."""
 from __future__ import annotations
 
 import html
+import logging
+import threading
+import time
 
 import httpx
 
@@ -41,33 +44,81 @@ def render_event(event: str, app_name: str, detail: str = "", host: str = "") ->
                                _wrap("Rolled back", f"{name_e} was rolled back to a previous commit.")),
         "down": (f"🔴 {app_name} is down",
                  _wrap("Down alert", f"{name_e} ({link}) stopped responding.")),
+        "cron_failed": (f"❌ {app_name} cron job failed",
+                        _wrap("Cron job failed", f"{name_e}: <code>{detail_e}</code><br><br>"
+                              "You get the next email when it works again.")),
+        "cron_recovered": (f"🟢 {app_name} cron job works again",
+                           _wrap("Cron job works again", f"{name_e}: <code>{detail_e}</code>")),
         "recovered": (f"🟢 {app_name} recovered",
                       _wrap("Recovered", f"{name_e} ({link}) is responding again.")),
     }
     return table.get(event, (f"{app_name}: {event}", _wrap(html.escape(event), name_e)))
 
 
+class AlertStats:
+    """Alerts that did not arrive, since the control plane started. An alert that
+    fails unseen looks the same as nothing being wrong (#97)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.failed = {"email": 0, "webhook": 0}
+        self.email_error = ""   # why the newest email failed; "" once one is sent
+
+    def record(self, channel: str, error: str) -> None:
+        with self._lock:
+            if error:
+                self.failed[channel] += 1
+            if channel == "email":
+                self.email_error = error
+
+
+def _attempt(settings: Settings, payload: dict, client: httpx.Client) -> tuple[str, bool]:
+    """One try. Returns (why it failed or "", whether a retry could help)."""
+    try:
+        r = client.post(RESEND_ENDPOINT,
+                        headers={"Authorization": f"Bearer {settings.resend_api_key}"},
+                        json=payload)
+    except Exception as e:  # noqa: BLE001 - never let a notification failure break a deploy
+        logging.warning("email not sent: %s", type(e).__name__)
+        return f"could not reach Resend ({type(e).__name__})", True
+    if r.status_code < 300:
+        return "", False
+    logging.warning("email not sent: Resend answered %s: %s", r.status_code, r.text[:300])
+    return f"Resend answered {r.status_code}", r.status_code == 429 or r.status_code >= 500
+
+
 def send_email(settings: Settings, to: str, subject: str, html: str,
-               client: httpx.Client | None = None) -> bool:
-    """Send via Resend. Returns False (no-op) if not configured or no recipient."""
+               client: httpx.Client | None = None, stats: AlertStats | None = None,
+               retry_after: tuple[float, ...] = ()) -> bool:
+    """Send via Resend. Returns False (no-op) if not configured or no recipient.
+    ``retry_after`` holds the seconds to wait before each further try; use it off
+    the request thread only."""
     if not settings.resend_api_key or not to:
         return False
     owns = client is None
     client = client or httpx.Client(timeout=15)
+    payload = {"from": settings.email_from, "to": [to], "subject": subject, "html": html}
     try:
-        r = client.post(RESEND_ENDPOINT,
-                        headers={"Authorization": f"Bearer {settings.resend_api_key}"},
-                        json={"from": settings.email_from, "to": [to],
-                              "subject": subject, "html": html})
-        return r.status_code < 300
-    except Exception:  # noqa: BLE001 — never let a notification failure break a deploy
-        return False
+        for wait in (*retry_after, None):
+            error, again = _attempt(settings, payload, client)
+            if not error or not again or wait is None:
+                break
+            time.sleep(wait)
     finally:
         if owns:
             client.close()
+    if stats is not None:
+        stats.record("email", error)
+    return not error
+
+
+# A "down" alert fires once, on the change, so a lost one never comes back.
+RETRY_AFTER = (10, 60, 300)
 
 
 def notify(settings: Settings, to: str, event: str, app_name: str,
-           detail: str = "", host: str = "", client: httpx.Client | None = None) -> bool:
+           detail: str = "", host: str = "", client: httpx.Client | None = None,
+           stats: AlertStats | None = None) -> bool:
     subject, html = render_event(event, app_name, detail, host)
-    return send_email(settings, to, subject, html, client=client)
+    return send_email(settings, to, subject, html, client=client, stats=stats,
+                      retry_after=RETRY_AFTER)

@@ -1007,3 +1007,15 @@ def test_deploy_log_stream_sends_keepalive_while_quiet(client, env, monkeypatch)
     assert "data: 12:00:00 cloning\n\n" in body
     assert ": keepalive\n\n" in body
     assert body.endswith("event: done\ndata: live\n\n")
+
+
+def test_notify_needs_the_right_key_and_reports_a_lost_email(client):
+    aid = client.post("/api/apps", json={"name": "n", "repo_url": "https://github.com/o/r"}).json()["id"]
+    url = f"/api/apps/{aid}/notify"
+    assert client.put(url, json={"notify_email": "ops@example.com"}).status_code == 204
+    for wrong in ({}, {"email": "new@example.com"}, {"notify_email": None}):
+        assert client.put(url, json=wrong).status_code == 422
+    got = client.get(url).json()
+    assert got["notify_email"] == "ops@example.com" and got["email_error"] == ""
+    assert client.put(url, json={"notify_email": ""}).status_code == 204
+    assert client.get(url).json()["notify_email"] == ""

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import threading
+from typing import Callable
 
 from croniter import croniter
 
@@ -73,8 +74,36 @@ def _job_container(cron_job_id: int, run_id: int) -> str:
     return f"koyra-cron-{cron_job_id}-{run_id}"
 
 
+# on_event(app_id, event, detail)
+OnEvent = Callable[[int, str, str], None]
+
+
+def report_change(db: Database, run_id: int, on_event: OnEvent | None) -> None:
+    """Tell ``on_event`` when a job starts to fail and when it works again. Only
+    the change: a job that runs each minute must not send an email each minute."""
+    if on_event is None:
+        return
+    with db.session() as s:
+        run = s.get(CronRun, run_id)
+        job = s.get(CronJob, run.cron_job_id) if run else None
+        if job is None:
+            return
+        before = (s.query(CronRun.status)
+                  .filter(CronRun.cron_job_id == job.id, CronRun.id < run.id,
+                          CronRun.status.in_(("success", "failed")))
+                  .order_by(CronRun.id.desc()).limit(1).scalar()) or "success"
+        app_id, status, name, code = job.app_id, run.status, job.name, run.exit_code
+    if status == before:
+        return
+    if status == "success":
+        on_event(app_id, "cron_recovered", name)
+    else:
+        on_event(app_id, "cron_failed",
+                 f"{name} (exit code {code})" if code is not None else f"{name} (did not finish)")
+
+
 def reap_stale_runs(db: Database, docker: DockerControl, timeout: int,
-                    now: dt.datetime | None = None) -> int:
+                    now: dt.datetime | None = None, on_event: OnEvent | None = None) -> int:
     """Fail runs still "running" past the job timeout. ``launch`` always closes a
     run within it, so such a run lost its control plane to a restart, and would
     otherwise make ``due_jobs`` skip the job forever.
@@ -104,12 +133,13 @@ def reap_stale_runs(db: Database, docker: DockerControl, timeout: int,
                        "run, so its result and output are unknown")
             s.commit()
             reaped += 1
+        report_change(db, run_id, on_event)
     return reaped
 
 
 def launch(db: Database, docker: DockerControl, settings: Settings,
            crypto: CryptoBox, cron_job_id: int, *,
-           now: dt.datetime | None = None) -> int | None:
+           now: dt.datetime | None = None, on_event: OnEvent | None = None) -> int | None:
     """Run one cron job to completion from the app's live image and record a
     ``CronRun``. Returns the run id, or None if the app has no live deploy yet
     (nothing to run) or the job/app vanished."""
@@ -171,17 +201,20 @@ def launch(db: Database, docker: DockerControl, settings: Settings,
             run.status, run.exit_code, run.log = status, exit_code, log
             run.finished_at = _utcnow()
             s.commit()
+    report_change(db, run_id, on_event)
     return run_id
 
 
 class CronScheduler:
     def __init__(self, db: Database, docker: DockerControl, settings: Settings,
-                 crypto: CryptoBox, tick_seconds: int = 30):
+                 crypto: CryptoBox, tick_seconds: int = 30,
+                 on_event: OnEvent | None = None):
         self.db = db
         self.docker = docker
         self.settings = settings
         self.crypto = crypto
         self.tick = tick_seconds
+        self.on_event = on_event
         self._stop = threading.Event()
         self._reaper: threading.Thread | None = None
 
@@ -191,11 +224,12 @@ class CronScheduler:
         threading.Thread(
             target=launch,
             args=(self.db, self.docker, self.settings, self.crypto, cron_job_id),
-            daemon=True).start()
+            kwargs={"on_event": self.on_event}, daemon=True).start()
 
     def _reap(self) -> None:
         try:
-            reap_stale_runs(self.db, self.docker, self.settings.cron_job_timeout)
+            reap_stale_runs(self.db, self.docker, self.settings.cron_job_timeout,
+                            on_event=self.on_event)
         except Exception as e:  # noqa: BLE001 — retry on the next tick
             print(f"[koyra:cron] stale-run check failed: {e}", flush=True)
 

@@ -7,6 +7,8 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Added
 
+- **Alerts for cron jobs** — an email when a job starts to fail and when it works again, and
+  `koyracloud_cron_last_run_failed` for as long as it fails.
 - **Read-only API tokens** — a token now has a scope, chosen when it is made. `read` can see apps,
   deploys and logs, cannot change anything or read env values, expires within 90 days, and can be
   limited to some apps. New API routes are closed to it by default. Existing tokens stay `admin` and
@@ -40,6 +42,11 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **A lost alert is no longer silent** — a failed email is retried, logged and shown on the app's
+  Settings tab, and the deploy log says whether the `notify.on_failure` webhook was delivered. Both
+  count in `koyracloud_alerts_failed_total`. `PUT /api/apps/{id}/notify` without `notify_email` is now
+  refused; it used to clear the address (#97).
+- **Refused sign-ins are logged** — with the GitHub login, so an admin can invite the person (#114).
 - **Known values are hidden in logs** — deploy, runtime, worker and cron logs and task errors show
   `[redacted:NAME]` in place of the app's secrets and the platform's own credentials. Failure emails
   and webhooks hide plain env values too. Values under 8 characters are not covered (#135).

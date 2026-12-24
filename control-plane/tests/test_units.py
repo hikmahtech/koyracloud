@@ -1579,3 +1579,54 @@ def test_failed_docker_command_does_not_quote_its_arguments():
         list(ctl.image_build("img:1", ".", build_args={"API_KEY": "hunter2"}))
     assert "docker build" in str(e.value) and "exited 1" in str(e.value)
     assert "hunter2" not in str(e.value) and "API_KEY" not in str(e.value)
+
+
+class _Resend:
+    """Answers with each item in turn: a status code, or an exception to raise."""
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), 0
+
+    def post(self, url, headers=None, json=None):
+        import httpx
+        self.calls += 1
+        a = self.answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return httpx.Response(a, text="the reason")
+
+
+def test_failed_email_is_logged_counted_and_cleared(caplog):
+    from koyracloud import notifier
+    s, stats = Settings(resend_api_key="re_test"), notifier.AlertStats()
+    send = lambda c, **k: notifier.send_email(s, "to@x.com", "s", "b", client=c, stats=stats, **k)  # noqa: E731
+    assert send(_Resend(403)) is False
+    assert stats.failed["email"] == 1 and stats.email_error == "Resend answered 403"
+    assert "403: the reason" in caplog.text and "re_test" not in caplog.text
+    assert send(_Resend(200)) is True
+    assert stats.failed["email"] == 1 and stats.email_error == ""
+
+
+def test_email_is_retried_only_when_that_can_help(monkeypatch):
+    import httpx
+
+    from koyracloud import notifier
+    waits = []
+    monkeypatch.setattr(notifier.time, "sleep", waits.append)
+    s, stats = Settings(resend_api_key="re_test"), notifier.AlertStats()
+
+    def run(*answers):
+        waits.clear()
+        c = _Resend(*answers)
+        ok = notifier.notify(s, "to@x.com", "down", "app", client=c, stats=stats)
+        return ok, c.calls, list(waits)
+    assert run(httpx.ConnectError("x"), 503, 200) == (True, 3, [10, 60])
+    assert run(403) == (False, 1, [])
+    assert run(429, 429, 429, 429) == (False, 4, [10, 60, 300])
+    assert stats.failed["email"] == 2       # once per alert, not once per try
+
+
+def test_cron_emails():
+    from koyracloud import notifier
+    subj, body = notifier.render_event("cron_failed", "app", "nightly <x> (exit code 3)")
+    assert "cron job failed" in subj and "nightly &lt;x&gt; (exit code 3)" in body
+    assert "works again" in notifier.render_event("cron_recovered", "app", "nightly")[0]

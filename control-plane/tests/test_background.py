@@ -3,6 +3,7 @@ import datetime as dt
 import threading
 from dataclasses import replace
 
+import httpx
 import pytest
 
 from koyracloud import redisbus, scheduler
@@ -199,7 +200,7 @@ def test_reap_unblocks_a_job_whose_run_was_orphaned_by_a_restart(env):
 def test_a_stuck_reaper_does_not_hold_up_other_jobs(env, monkeypatch):
     release, calls = threading.Event(), []
 
-    def stuck(*_):
+    def stuck(*_, **__):
         calls.append(1)
         release.wait(5)
     monkeypatch.setattr(scheduler, "reap_stale_runs", stuck)
@@ -210,7 +211,7 @@ def test_a_stuck_reaper_does_not_hold_up_other_jobs(env, monkeypatch):
     release.set()
     cs._reaper.join(5)
 
-    def broken(*_):
+    def broken(*_, **__):
         raise RuntimeError("db locked")
     monkeypatch.setattr(scheduler, "reap_stale_runs", broken)
     cs._reap()                  # logged, never raised
@@ -320,6 +321,31 @@ def test_launch_records_failure_on_nonzero_exit(env):
                               env["crypto"], jid)
     with env["db"].session() as s:
         assert s.get(CronRun, run_id).status == "failed"
+
+
+def test_cron_alerts_on_the_change_only(env):
+    app_id = _make_app(env["db"], live=True)
+    jid = _add_cron(env["db"], app_id)
+    with env["db"].session() as s:
+        name = s.get(CronJob, jid).name
+    seen = []
+    for code in (0, 3, 3, 0, 0):
+        env["docker"].job_exit = code
+        scheduler.launch(env["db"], env["docker"], env["settings"], env["crypto"], jid,
+                         on_event=lambda *a: seen.append(a))
+    assert seen == [(app_id, "cron_failed", f"{name} (exit code 3)"),
+                    (app_id, "cron_recovered", name)]
+
+
+def test_interrupted_cron_run_alerts(env):
+    app_id = _make_app(env["db"], live=True)
+    jid = _add_cron(env["db"], app_id)
+    with env["db"].session() as s:
+        s.add(CronRun(cron_job_id=jid, status="running", started_at=_now() - dt.timedelta(hours=2)))
+        s.commit()
+    seen = []
+    scheduler.reap_stale_runs(env["db"], env["docker"], 600, on_event=lambda *a: seen.append(a))
+    assert [e[:2] for e in seen] == [(app_id, "cron_failed")] and "did not finish" in seen[0][2]
 
 
 def test_launch_skips_without_live_deploy(env):
@@ -597,7 +623,7 @@ def test_deploy_failure_posts_notify_webhook(env, monkeypatch):
     posted = {}
     monkeypatch.setattr(dep_mod.httpx, "post",
                         lambda url, json=None, timeout=None: posted.update(
-                            url=url, json=json, timeout=timeout))
+                            url=url, json=json, timeout=timeout) or httpx.Response(200))
 
     app_id = _make_app(env["db"])
     deployer = Deployer(settings=env["settings"], docker=_CrashingDocker(),
@@ -615,6 +641,36 @@ def test_deploy_failure_posts_notify_webhook(env, monkeypatch):
     assert body["status"] == "failed"
     assert "boom mid-deploy" in body["error"]
     assert "half-deployed" in body["log_tail"]  # last ~50 log lines
+    with env["db"].session() as s:
+        assert "notify.on_failure delivered to hooks.example.com" in s.get(Deploy, did).log
+    assert deployer.alerts.failed["webhook"] == 0
+
+
+@pytest.mark.parametrize("answer,why", [
+    (httpx.Response(404), "HTTP 404"), (httpx.ConnectTimeout("x"), "ConnectTimeout")])
+def test_lost_failure_webhook_is_in_the_deploy_log(env, monkeypatch, capsys, answer, why):
+    import koyracloud.deployer as dep_mod
+
+    def post(url, **_):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(dep_mod.httpx, "post", post)
+    manifest = NOTIFY_MANIFEST.replace("example.com/deploy", "example.com/T0/s3cret-path")
+    app_id = _make_app(env["db"])
+    deployer = Deployer(settings=env["settings"], docker=_CrashingDocker(),
+                        crypto=env["crypto"], cloner=make_fake_cloner(manifest),
+                        redis_admin=env["redis_admin"])
+    did = _mk_deploy(env["db"], app_id)
+    deployer.run_deploy(env["db"], did)
+    with env["db"].session() as s:
+        d = s.get(Deploy, did)
+        assert d.status == "failed" and d.finished_at
+        assert f"NOT delivered to hooks.example.com: {why}" in d.log
+        assert "s3cret-path" not in d.log       # the path of a chat webhook is its password
+    err = capsys.readouterr().err
+    assert why in err and "s3cret-path" not in err
+    assert deployer.alerts.failed["webhook"] == 1
 
 
 def test_deploy_failure_no_webhook_without_notify(env, monkeypatch):
