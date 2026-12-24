@@ -85,7 +85,7 @@ Swarm is smaller because it does less. These gaps are real.
 koyracloud and the apps behind it run on a multi-node Swarm. Three of the gaps above needed work.
 
 - **HTTPS routing.** The routing mesh forwards ports. It does not route by hostname or issue certificates. [Traefik runs as a Swarm service](https://doc.traefik.io/traefik/setup/swarm/) for that.
-- **Data.** Folders that must survive a redeploy sit on NFS-backed volumes, so an app can start on any node. An app that keeps data on one node's local disk has to be pinned to that node. Our first design put too much on NFS, and [we rewrote it](/blog/apps-into-images-not-nfs).
+- **Data.** Folders that must survive a redeploy sit on NFS-backed volumes, so an app can start on any node. An app that keeps data on one node's local disk has to be pinned to that node. My first design put too much on NFS, and [I rewrote it](/blog/apps-into-images-not-nfs).
 - **Cron.** koyracloud has its own scheduler that starts Swarm jobs, because Swarm will not. [Background workers and cron](/blog/background-workers-and-cron) describes it.
 
 On Kubernetes, each of those is built in or a well-known add-on. On Swarm they were mine to wire up.
