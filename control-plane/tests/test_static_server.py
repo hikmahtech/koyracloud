@@ -107,3 +107,39 @@ def test_beacon_still_injected_into_html(serve):
     base = serve({"index.html": INDEX}, analytics=("https://kc.example.com", "site123"))
     r = httpx.get(base + "/")
     assert 'data-site="site123"' in r.text and "/_k/a.js" in r.text
+
+
+def test_a_directory_redirects_to_its_slash(serve, tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "empty").mkdir()
+    base = serve({"index.html": INDEX, "docs/index.html": "DOCS", "docs/logo.png": "png"})
+    r = httpx.get(base + "/docs?a=1&b=/x")
+    assert r.status_code == 301 and r.headers["location"] == "/docs/?a=1&b=/x"
+    assert httpx.get(base + "/docs/").text == "DOCS"
+    assert httpx.get(base + "/").status_code == 200
+    assert httpx.get(base + "/empty").status_code == 200           # no page there: SPA
+    # Never to another site, also for //host paths.
+    r = httpx.get(base + "//docs")
+    assert r.status_code == 301 and r.headers["location"] == "/docs/"
+
+
+def test_spa_true_answers_a_route_that_looks_like_a_file(serve):
+    base = serve({"index.html": INDEX}, spa=True)
+    assert httpx.get(base + "/files/readme.txt").status_code == 200
+
+
+def test_a_missing_asset_is_a_404_but_a_route_with_a_dot_is_not(serve):
+    base = serve({"index.html": INDEX})
+    for path in ("/app.js", "/img/logo.PNG?v=1"):
+        assert httpx.get(base + path).status_code == 404
+    for path in ("/users/jane.doe", "/v1.2", "/about"):
+        assert httpx.get(base + path).status_code == 200
+
+
+def test_the_beacon_keeps_other_encodings(serve, tmp_path):
+    base = serve({"index.html": INDEX}, analytics=("https://k", "s"))
+    (tmp_path / "old.html").write_bytes(b"<head></head>Caf\xe9")
+    (tmp_path / "wide.html").write_bytes("<head></head>é".encode("utf-16"))
+    got = httpx.get(base + "/old.html").content
+    assert b"_k/a.js" in got and got.endswith(b"</head>Caf\xe9")
+    assert httpx.get(base + "/wide.html").content == "<head></head>é".encode("utf-16")

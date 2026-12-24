@@ -163,15 +163,14 @@ def open_run(db: Database, settings: Settings, crypto: CryptoBox, cron_job_id: i
                 .order_by(Deploy.id.desc()).first())
         if live is None or not live.commit:
             return None  # never successfully deployed → no image to run
-        # Deploys tag images `<commit12>-<build-args-hash>` (deployer.py); the
-        # bare commit tag stopped being pushed when that scheme landed, so
-        # resolve the live deploy's tag from BuiltImage. The bare-tag fallback
+        # The live deploy knows its image. One from before that column has to be
+        # looked up by commit in BuiltImage. The bare-tag fallback
         # covers apps whose last deploy predates the args-hash scheme.
         built = (s.query(BuiltImage)
                  .filter(BuiltImage.app_id == app.id,
                          BuiltImage.tag.like(f"%:{live.commit[:12]}-%"))
                  .order_by(BuiltImage.id.desc()).first())
-        image = (built.tag if built else
+        image = live.image or (built.tag if built else
                  f"{settings.registry}/koyra-app-{app.name}:{live.commit[:12]}")
         spec: dict | Exception
         try:

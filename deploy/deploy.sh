@@ -35,6 +35,8 @@ docker save "$IMAGE" | docker --context "$CTX" load
 
 echo "==> deploying stack"
 export KOYRA_IMAGE="$IMAGE"
+# The same default as in runtime-image.sh, so both use one name.
+export KOYRA_RUNTIME_IMAGE="${KOYRA_RUNTIME_IMAGE:-${KOYRA_REGISTRY:-127.0.0.1:5000}/koyracloud-runtime:latest}"
 # DB dir default: the legacy NFS path, so installs that predate KOYRA_DB_DIR
 # keep their DB. Set KOYRA_DB_DIR (koyracloud.env) to a local path on the
 # control node — SQLite WAL is unsupported on NFS (#67).
@@ -70,6 +72,11 @@ docker --context "$CTX" stack deploy --resolve-image=never \
 # Same image tag + unchanged spec won't recreate the task, so force a roll to
 # pick up the rebuilt image.
 docker --context "$CTX" service update --force koyracloud_control-plane >/dev/null
+
+# Here and not only in install.sh, so an update of koyracloud also updates the
+# base image of the apps. An app gets it on its next deploy.
+bash deploy/runtime-image.sh || echo "warning: the control plane is deployed, but the base image" \
+  "of the apps was not updated (see above). Run deploy/runtime-image.sh again" >&2
 
 echo "==> done. service:"
 docker --context "$CTX" service ls --filter name=koyracloud

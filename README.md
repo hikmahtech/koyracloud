@@ -56,7 +56,7 @@ start: uvicorn app.main:app --host 0.0.0.0 --port 8000
 persist: [data]                # survives redeploys (NFS-backed)
 healthcheck: /health
 replicas: 2                    # optional (default 1): copies of the web process
-secrets: [SECRET_KEY]          # values set in the UI, injected at build + run
+secrets: [SECRET_KEY]          # values set in the UI, there at run time only
 ```
 
 Set `replicas:` here, not with `docker service scale`: every deploy renders the whole

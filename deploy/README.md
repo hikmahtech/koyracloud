@@ -51,11 +51,11 @@ run on any node — nothing is pinned.
 
 - The base buildpack image (`python:3.12 + node:22 + git`) is the `FROM` for
   *generated* app images and serves static sites. Build it and push it into the
-  instance registry (what `install.sh` does):
-  ```bash
-  docker build -f runtime-image/Dockerfile -t 127.0.0.1:5000/koyracloud-runtime:latest runtime-image/
-  docker --context <ctx> push 127.0.0.1:5000/koyracloud-runtime:latest
-  ```
+  instance registry with `bash deploy/runtime-image.sh`. `deploy.sh` and
+  `install.sh` do it too. Run it with `--no-cache` now and then: each generated app
+  gets the newer Node and OS packages on its next deploy. Python is pinned by digest in
+  `runtime-image/Dockerfile`. An app with its own `Dockerfile` gets a
+  newer base with **Rebuild** on its page.
   It's a build-time-only `FROM` — a **local-only** tag gets deleted by any
   `docker system prune` and every manifest build then fails with
   `pull access denied` (#66); from the registry, `docker build` re-pulls it on

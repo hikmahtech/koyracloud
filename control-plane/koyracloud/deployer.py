@@ -231,6 +231,13 @@ class _DeployLog:
             s.commit()
 
 
+# Names that a build tool copies into the page.
+PUBLIC_NAME = re.compile(r"(VITE|NEXT_PUBLIC|REACT_APP|PUBLIC|GATSBY|EXPO_PUBLIC)_")
+
+# Deploy.image of a deploy that must keep the image that is live when it starts.
+# Not looked up when it is queued: a rebuild may go live in between.
+LIVE_IMAGE = "live"
+
 ACTIVE_STATUSES = ("pending", "building", "deploying")
 ORPHAN_REASON = "control plane restarted during the build"
 
@@ -259,14 +266,14 @@ def snapshot_active_deploys(db: Database, started_at: dt.datetime) -> dict[int, 
 
 
 def fail_orphaned_deploys(db: Database, build_timeout: int,
-                          snapshot: dict[int, int]) -> list[tuple[int, str]]:
+                          snapshot: dict[int, int]) -> list[tuple[int, str, bool, str]]:
     """Startup sweep: build threads die with their process. Mark failed every
     snapshot deploy that is still non-terminal and whose log has not grown since
-    the snapshot, and return one (app_id, ref) per app worth re-deploying:
+    the snapshot, and return one (app_id, ref, rebuild, image) per app worth re-deploying:
     auto_deploy on, the orphan younger than build_timeout, and no later deploy
     for the app that was not itself swept."""
     now = dt.datetime.now(dt.timezone.utc)
-    resume: dict[int, str] = {}
+    resume: dict[int, tuple[int, str, bool, str]] = {}
     with db.session() as s:
         rows = (s.query(Deploy).filter(Deploy.id.in_(list(snapshot)),
                                        Deploy.status.in_(ACTIVE_STATUSES))
@@ -288,9 +295,9 @@ def fail_orphaned_deploys(db: Database, build_timeout: int,
                      .filter(Deploy.app_id == d.app_id, Deploy.id > d.id,
                              ~Deploy.id.in_(orphan_ids)).first())
             if later is None:
-                resume[d.app_id] = d.ref
+                resume[d.app_id] = (d.app_id, d.ref, d.rebuild, d.image)
         s.commit()
-    return list(resume.items())
+    return list(resume.values())
 
 
 @dataclass
@@ -555,6 +562,10 @@ class Deployer:
             app = deploy.app
             app_id = app.id
             app_name, repo_url, ref = app.name, app.repo_url, deploy.ref
+            rebuild, old_image = deploy.rebuild, deploy.image
+            if old_image == LIVE_IMAGE:
+                old_image = s.query(Deploy.image).filter_by(app_id=app_id, status="live").order_by(
+                    Deploy.id.desc()).limit(1).scalar() or ""
             env_overrides = {e.key: e.value for e in app.env_vars}
             manifest_path = env_overrides.pop(MANIFEST_ENV, None)
             secrets_error = ""      # raised below, where it fails the deploy
@@ -645,6 +656,10 @@ class Deployer:
             if missing := [name for name in manifest.secrets if name not in provided]:
                 emit("[koyra] Warning: the manifest lists secrets that have no value: "
                      f"{', '.join(missing)}. The app starts without them. Set them on the Secrets tab.")
+            if public := sorted(k for k in secret_values if PUBLIC_NAME.match(k)):
+                emit(f"[koyra] Warning: {', '.join(public)}: the name says that the build puts this "
+                     "value in the page, but a secret is only there at run time, so the page gets "
+                     "nothing. Set it as an env var. Everyone can read it in the page.")
             # A pinned app is pinned because it keeps state on its node. More
             # than one copy would spread over nodes on its first deploy, then
             # all move to whichever node got recorded: refuse it before
@@ -723,20 +738,54 @@ class Deployer:
                 json.dumps(build_args, sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest()[:12]
             image = f"{base}:{commit[:12]}-{args_hash}"
-            # Skip the build only when this exact image (commit + build-args) was
-            # already built + pushed by a prior deploy: it's in the registry, so
-            # the redeploy is a pure swarm service deploy — no control-plane
-            # rebuild.
+            wanted = same_code = image
+            # The base image is a build input too: without it, a security update of
+            # the runtime image reaches no app until its next commit (#94).
+            on_runtime = not manifest.uses_dockerfile and manifest.runtime != "go"
+            if on_runtime:
+                base_id, problem = self.docker.image_id(self.settings.runtime_image)
+                if problem:
+                    print(f"[koyra] cannot pull {self.settings.runtime_image}: {problem}", file=sys.stderr)
+                    emit("[koyra] Warning: could not check for a newer base image; "
+                         "using the one on this node")
+                if base_id:
+                    image += f"-{base_id.removeprefix('sha256:')[:12]}"
+                # "Redeploy" of an old deploy must bring back what ran then, and fast.
+                if ref != commit:
+                    wanted = image
+            # Skip the build only when an image with these inputs was already built
+            # + pushed by a prior deploy: it's in the registry, so the redeploy is a
+            # pure swarm service deploy. First choice is the image that this deploy
+            # asks for, whatever its base image, then the last one that went live (so a forced rebuild
+            # stays and a broken one does not), then the last one built.
+            def fits(tag):  # noqa: ANN001, ANN202 - a column
+                return (tag == wanted) | tag.startswith(f"{wanted}-", autoescape=True)
             with db.session() as s:
-                already_built = s.query(BuiltImage.id).filter(
-                    BuiltImage.app_id == app_id, BuiltImage.tag == image).first() is not None
-            if already_built:
+                last_live = s.query(Deploy.image).filter(
+                    Deploy.app_id == app_id, Deploy.status.in_(("live", "superseded")),
+                    fits(Deploy.image)).order_by(Deploy.id.desc()).limit(1).scalar()
+                last_built = s.query(BuiltImage.tag).filter(
+                    BuiltImage.app_id == app_id, fits(BuiltImage.tag),
+                ).order_by(BuiltImage.id.desc()).limit(1).scalar()
+            # Another commit or other build values: that image does not fit any more.
+            if not (old_image == same_code or old_image.startswith(f"{same_code}-")):
+                old_image = ""
+            built = old_image or last_live or last_built
+            flags: tuple[str, ...] = ()
+            if rebuild:
+                # A new tag, or swarm and the wait below would not see a change.
+                image += f"-r{deploy_id}"
+                # The runtime image was pulled above, and may exist on this node only.
+                flags = ("--no-cache",) if on_runtime else ("--no-cache", "--pull")
+                emit("[koyra] rebuild: no cache, newest base image")
+            if built and not rebuild:
+                image = built
                 emit(f"[koyra] {commit[:12]} (build {args_hash}) already in the "
                      "registry → reusing the image (no rebuild)")
             else:
                 try:
                     for line in self.docker.image_build(image, str(build_ctx), build_args,
-                                                        str(build_ctx / dockerfile)):
+                                                        str(build_ctx / dockerfile), flags):
                         build_log_lines.append(line)
                         emit(line)
                 except Exception:
@@ -828,8 +877,8 @@ class Deployer:
                  "WHERE app_id = :a AND status = 'live' AND id != :i",
                  {"a": app_id, "i": deploy_id}),
                 ("UPDATE deploys SET log = COALESCE(log, '') || :l, "
-                 "status = 'live' WHERE id = :i",
-                 {"l": "[koyra] deploy complete — live\n", "i": deploy_id})))
+                 "status = 'live', image = :g WHERE id = :i",
+                 {"l": "[koyra] deploy complete — live\n", "g": image, "i": deploy_id})))
             # Brand-new pinned app: record the node swarm just placed it on, so
             # future deploys carry the constraint. Swarm assigns the node at
             # schedule time (before the container is up), but `service ps` can lag

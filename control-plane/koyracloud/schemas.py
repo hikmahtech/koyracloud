@@ -130,6 +130,7 @@ class DeployTrigger(BaseModel):
     # Same guard as AppCreate.branch: this ref reaches `git clone`/`git fetch`
     # as an argument, so a leading "-" would be read as an option, not a ref.
     ref: str | None = None
+    rebuild: bool = False       # do not reuse an image or the build cache
 
     @field_validator("ref")
     @classmethod

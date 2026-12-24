@@ -25,7 +25,7 @@ from koyracloud.cloudflare import Cloudflare
 from koyracloud.config import DEV_SESSION_SECRET as _DEV_SESSION_SECRET, Settings, get_settings
 from koyracloud.crypto import CryptoBox
 from koyracloud.db import Database
-from koyracloud.deployer import (ACTIVE_STATUSES, Deployer, _aware, fail_orphaned_deploys,
+from koyracloud.deployer import (ACTIVE_STATUSES, LIVE_IMAGE, Deployer, _aware, fail_orphaned_deploys,
                                  is_in_flight, snapshot_active_deploys)
 from koyracloud.docker_ctl import (LOG_CUT_NOTICE, CLIDockerControl, DockerControl,
                                    DockerUnavailable)
@@ -198,7 +198,8 @@ def create_app(
         """
         if not any(d.status == "live" for d in obj.deploys):
             return None
-        dep = Deploy(app_id=obj.id, ref=obj.branch, status="pending")
+        # A new route is no reason to change what runs.
+        dep = Deploy(app_id=obj.id, ref=obj.branch, status="pending", image=LIVE_IMAGE)
         s.add(dep)
         s.flush()
         return dep.id
@@ -1496,7 +1497,8 @@ def create_app(
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login)
             ref = (body.ref if body and body.ref else None) or obj.branch
-            d = Deploy(app_id=obj.id, ref=ref, status="pending")
+            d = Deploy(app_id=obj.id, ref=ref, status="pending",
+                       rebuild=bool(body and body.rebuild))
             s.add(d)
             s.commit()
             deploy_id = d.id
@@ -1560,7 +1562,7 @@ def create_app(
             target = s.get(Deploy, body.deploy_id)
             if target is None or target.app_id != obj.id or not target.commit:
                 raise HTTPException(status_code=400, detail="invalid rollback target")
-            d = Deploy(app_id=obj.id, ref=target.commit, status="pending")
+            d = Deploy(app_id=obj.id, ref=target.commit, status="pending", image=target.image)
             s.add(d)
             s.commit()
             deploy_id = d.id
@@ -1647,10 +1649,11 @@ def create_app(
         def _orphan_sweep() -> None:
             time.sleep(settings.orphan_sweep_delay)
             try:
-                for app_id, ref in fail_orphaned_deploys(
+                for app_id, ref, rebuild, image in fail_orphaned_deploys(
                         db, settings.build_timeout, sweep_snapshot):
                     with db.session() as s:
-                        d = Deploy(app_id=app_id, ref=ref, status="pending")
+                        d = Deploy(app_id=app_id, ref=ref, status="pending",
+                                   rebuild=rebuild, image=image)
                         s.add(d)
                         s.commit()
                         new_id = d.id

@@ -934,7 +934,7 @@ def test_deploy_failure_appends_log_hint(env, monkeypatch):
     FAILED in the deploy log."""
     from koyracloud.models import App, Deploy
 
-    def failing_build(tag, context_dir, build_args=None, dockerfile=None):
+    def failing_build(tag, context_dir, build_args=None, dockerfile=None, flags=()):
         yield "Step 1/6 : FROM node:22-alpine"
         yield "ERR_UNKNOWN_BUILTIN_MODULE: node:sea"
         raise RuntimeError("`docker build` exited 1")
@@ -965,7 +965,7 @@ def test_deploy_failure_without_signature_has_no_hint(env, monkeypatch):
     line — the heuristics shouldn't invent a hint from unrelated output."""
     from koyracloud.models import App, Deploy
 
-    def failing_build(tag, context_dir, build_args=None, dockerfile=None):
+    def failing_build(tag, context_dir, build_args=None, dockerfile=None, flags=()):
         yield "some unrelated build output"
         raise RuntimeError("boom")
 

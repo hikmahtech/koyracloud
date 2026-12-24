@@ -34,6 +34,7 @@ class FakeDocker:
     def __init__(self):
         self.deployed = []
         self.removed = []
+        self.base_id = self.base_problem = ""
         self.builds = []   # (tag, context_dir, build_args, dockerfile)
         self.pushed = []
         self.tagged = []
@@ -47,7 +48,11 @@ class FakeDocker:
         # converging/failing over time. Unset -> healthy 1/1.
         self.service_statuses = {}
 
-    def image_build(self, tag, context_dir, build_args=None, dockerfile=None):
+    def image_id(self, image):
+        return self.base_id, self.base_problem
+
+    def image_build(self, tag, context_dir, build_args=None, dockerfile=None, flags=()):
+        self.build_flags = flags
         self.builds.append((tag, context_dir, build_args or {}, dockerfile))
         self.events.append("build")
         yield f"fake-build {tag}"

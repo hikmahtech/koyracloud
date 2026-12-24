@@ -15,7 +15,7 @@ import os
 import sys
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 ANALYTICS_URL = os.environ.get("KOYRA_ANALYTICS_URL", "").rstrip("/")
 ANALYTICS_SITE = os.environ.get("KOYRA_ANALYTICS_SITE", "")
@@ -33,6 +33,15 @@ except (ValueError, TypeError):
     pass
 
 
+# In auto mode a missing file of these types is a 404: a browser that gets
+# index.html as a script or an image shows a broken page with a 200. A list, since
+# a route may have a dot (/users/jane.doe). `spa: true` still answers everything.
+ASSET_EXTS = {
+    ".js", ".mjs", ".css", ".map", ".json", ".webmanifest", ".wasm", ".xml", ".txt", ".pdf",
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif", ".ico", ".mp3", ".mp4", ".webm",
+    ".woff", ".woff2", ".ttf", ".otf", ".zip", ".gz"}
+
+
 def beacon_tag() -> str:
     if ANALYTICS_URL and ANALYTICS_SITE:
         return (f'<script defer src="{ANALYTICS_URL}/_k/a.js" '
@@ -44,11 +53,13 @@ def _inject(html: bytes) -> bytes:
     tag = beacon_tag()
     if not tag:
         return html
-    text = html.decode("utf-8", "ignore")
-    for anchor in ("</head>", "</body>"):
-        if anchor in text:
-            return text.replace(anchor, tag + anchor, 1).encode("utf-8")
-    return (text + tag).encode("utf-8")
+    if html.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return html     # UTF-16: an ASCII tag would break it
+    # Bytes, not text: a page in another encoding must keep its characters.
+    for anchor in (b"</head>", b"</body>"):
+        if anchor in html:
+            return html.replace(anchor, tag.encode() + anchor, 1)
+    return html + tag.encode()
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -58,8 +69,8 @@ class Handler(SimpleHTTPRequestHandler):
         """(file, status) to serve, or None for a bare 404. A direct file match
         is 200; with no match we fall back per SPA mode: force-SPA -> index/200,
         force-404 -> 404.html/404 (else bare), auto -> 404.html/404 when present
-        else index/200 (preserving the old SPA behaviour)."""
-        rel = unquote(self.path.split("?", 1)[0].split("#", 1)[0]).lstrip("/")
+        else index/200, but 404 for a missing asset (ASSET_EXTS)."""
+        rel = self._rel()
         target = (self.root / rel).resolve()
         # containment: stay inside root
         if target != self.root and not str(target).startswith(str(self.root) + os.sep):
@@ -70,16 +81,31 @@ class Handler(SimpleHTTPRequestHandler):
             return target, 200
         index = self.root / "index.html"
         notfound = self.root / "404.html"
+        asset = os.path.splitext(rel)[1].lower() in ASSET_EXTS
         if SPA is True:
             return (index, 200) if index.is_file() else None
         if SPA is False:
             return (notfound, 404) if notfound.is_file() else None
         if notfound.is_file():
             return notfound, 404
-        return (index, 200) if index.is_file() else None
+        return (index, 200) if index.is_file() and not asset else None
+
+    def _rel(self) -> str:
+        return unquote(self.path.split("?", 1)[0].split("#", 1)[0]).lstrip("/")
 
     def _serve(self, write_body: bool):
         resolved = self._resolve()
+        rel = self._rel()
+        # /docs -> /docs/, or the page's relative links point one level too high.
+        # Built from `rel`, which has no leading slash: "//host" would leave the site.
+        if (resolved and rel and not rel.endswith("/")
+                and resolved[0] == (self.root / rel).resolve() / "index.html"):
+            query = self.path.split("#", 1)[0].partition("?")[2]
+            self.send_response(301)
+            self.send_header("Location", f"/{quote(rel)}/" + (f"?{query}" if query else ""))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if resolved is None:
             self.send_error(404, "Not Found")
             return

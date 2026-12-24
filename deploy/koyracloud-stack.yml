@@ -26,7 +26,7 @@ services:
       GITHUB_PAT_FILE: /run/secrets/koyra_github_pat
       KOYRA_WEBHOOK_SECRET_FILE: /run/secrets/koyra_webhook_secret
       KOYRA_ALLOWED_LOGINS: ${KOYRA_ALLOWED_LOGINS}
-      KOYRA_RUNTIME_IMAGE: ${KOYRA_RUNTIME_IMAGE:-koyracloud-runtime:latest}
+      KOYRA_RUNTIME_IMAGE: ${KOYRA_RUNTIME_IMAGE:-127.0.0.1:5000/koyracloud-runtime:latest}
       # Internal registry (the `registry` service below) + a LOCAL build dir.
       # Per-app images are built off-NFS and pushed here; swarm pulls them on any
       # node, so apps aren't pinned to the build node.
