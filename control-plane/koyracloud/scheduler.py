@@ -74,32 +74,39 @@ def _job_container(cron_job_id: int, run_id: int) -> str:
     return f"koyra-cron-{cron_job_id}-{run_id}"
 
 
-# on_event(app_id, event, detail)
-OnEvent = Callable[[int, str, str], None]
+# on_event(app_id, event, detail, topic)
+OnEvent = Callable[[int, str, str, str], None]
 
 
-def report_change(db: Database, run_id: int, on_event: OnEvent | None) -> None:
+def report_change(db: Database, cron_job_id: int, on_event: OnEvent | None) -> None:
     """Tell ``on_event`` when a job starts to fail and when it works again. Only
-    the change: a job that runs each minute must not send an email each minute."""
+    the change: a job that runs each minute must not send an email each minute.
+
+    What was last said is stored on the job. Comparing with the run before would
+    go wrong when runs overlap, and would never make up for a missed alert."""
     if on_event is None:
         return
-    with db.session() as s:
-        run = s.get(CronRun, run_id)
-        job = s.get(CronJob, run.cron_job_id) if run else None
-        if job is None:
+    try:
+        with db.session() as s:
+            job = s.get(CronJob, cron_job_id)
+            run = (s.query(CronRun).filter(CronRun.cron_job_id == cron_job_id,
+                                           CronRun.status.in_(("success", "failed")))
+                   .order_by(CronRun.id.desc()).first())
+            if job is None or run is None:
+                return
+            app_id, name, code, failed = job.app_id, job.name, run.exit_code, run.status == "failed"
+        with db.session() as s:   # one statement, so two runs cannot both report it
+            changed = (s.query(CronJob)
+                       .filter(CronJob.id == cron_job_id, CronJob.alerted.is_(not failed))
+                       .update({"alerted": failed}, synchronize_session=False))
+            s.commit()
+        if not changed:
             return
-        before = (s.query(CronRun.status)
-                  .filter(CronRun.cron_job_id == job.id, CronRun.id < run.id,
-                          CronRun.status.in_(("success", "failed")))
-                  .order_by(CronRun.id.desc()).limit(1).scalar()) or "success"
-        app_id, status, name, code = job.app_id, run.status, job.name, run.exit_code
-    if status == before:
-        return
-    if status == "success":
-        on_event(app_id, "cron_recovered", name)
-    else:
-        on_event(app_id, "cron_failed",
-                 f"{name} (exit code {code})" if code is not None else f"{name} (did not finish)")
+        why = f" (exit code {code})" if code is not None else " (did not finish)"
+        on_event(app_id, "cron_failed" if failed else "cron_recovered",
+                 name + (why if failed else ""), f"cron:{name}")
+    except Exception as e:  # noqa: BLE001 - the run is recorded; the next one reports
+        print(f"[koyra:cron] job {cron_job_id}: could not send its alert: {e}", flush=True)
 
 
 def reap_stale_runs(db: Database, docker: DockerControl, timeout: int,
@@ -133,7 +140,7 @@ def reap_stale_runs(db: Database, docker: DockerControl, timeout: int,
                        "run, so its result and output are unknown")
             s.commit()
             reaped += 1
-        report_change(db, run_id, on_event)
+        report_change(db, job_id, on_event)
     return reaped
 
 
@@ -201,7 +208,7 @@ def launch(db: Database, docker: DockerControl, settings: Settings,
             run.status, run.exit_code, run.log = status, exit_code, log
             run.finished_at = _utcnow()
             s.commit()
-    report_change(db, run_id, on_event)
+    report_change(db, cron_job_id, on_event)
     return run_id
 
 

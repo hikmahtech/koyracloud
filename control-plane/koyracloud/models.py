@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from koyracloud.db import Base
@@ -268,6 +268,8 @@ class CronJob(Base):
     enabled: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
     last_run_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # The last alert said "failed" (and no "works again" since).
+    alerted: Mapped[bool] = mapped_column(default=False, server_default=false())
     runs: Mapped[list["CronRun"]] = relationship(
         back_populates="job", cascade="all, delete-orphan", order_by="CronRun.id.desc()")
 

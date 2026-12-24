@@ -6,6 +6,8 @@ import html
 import logging
 import threading
 import time
+import uuid
+from typing import Callable
 
 import httpx
 
@@ -62,21 +64,35 @@ class AlertStats:
     def __init__(self):
         self._lock = threading.Lock()
         self.failed = {"email": 0, "webhook": 0}
-        self.email_error = ""   # why the newest email failed; "" once one is sent
+        # App id -> why its newest email failed. Kept per app: one person's bad
+        # address says nothing about another person's alerts.
+        self.email_errors: dict[int, str] = {}
+        self._newest: dict[tuple, object] = {}
 
-    def record(self, channel: str, error: str) -> None:
+    def record(self, channel: str, error: str, app_id: int | None = None) -> None:
         with self._lock:
             if error:
                 self.failed[channel] += 1
-            if channel == "email":
-                self.email_error = error
+            if channel == "email" and app_id is not None:
+                self.email_errors[app_id] = error
+
+    def begin(self, app_id: int, topic: str) -> Callable[[], bool]:
+        """Start an alert. The result says whether it is still the newest on its
+        topic: a retry must not say "down" after "recovered" has been sent."""
+        mine = object()
+        with self._lock:
+            self._newest[app_id, topic] = mine
+        return lambda: self._newest.get((app_id, topic)) is mine
 
 
-def _attempt(settings: Settings, payload: dict, client: httpx.Client) -> tuple[str, bool]:
+def _attempt(settings: Settings, payload: dict, client: httpx.Client, key: str) -> tuple[str, bool]:
     """One try. Returns (why it failed or "", whether a retry could help)."""
     try:
         r = client.post(RESEND_ENDPOINT,
-                        headers={"Authorization": f"Bearer {settings.resend_api_key}"},
+                        headers={"Authorization": f"Bearer {settings.resend_api_key}",
+                                 # The same on every try: a timeout does not say
+                                 # whether Resend took the email.
+                                 "Idempotency-Key": key},
                         json=payload)
     except Exception as e:  # noqa: BLE001 - never let a notification failure break a deploy
         logging.warning("email not sent: %s", type(e).__name__)
@@ -84,31 +100,36 @@ def _attempt(settings: Settings, payload: dict, client: httpx.Client) -> tuple[s
     if r.status_code < 300:
         return "", False
     logging.warning("email not sent: Resend answered %s: %s", r.status_code, r.text[:300])
-    return f"Resend answered {r.status_code}", r.status_code == 429 or r.status_code >= 500
+    return f"Resend answered {r.status_code}", (
+        r.status_code in (409, 429) or r.status_code >= 500)   # 409: the last try still runs
 
 
 def send_email(settings: Settings, to: str, subject: str, html: str,
                client: httpx.Client | None = None, stats: AlertStats | None = None,
-               retry_after: tuple[float, ...] = ()) -> bool:
+               retry_after: tuple[float, ...] = (), app_id: int | None = None,
+               is_newest: Callable[[], bool] = lambda: True) -> bool:
     """Send via Resend. Returns False (no-op) if not configured or no recipient.
     ``retry_after`` holds the seconds to wait before each further try; use it off
-    the request thread only."""
+    the request thread only. A retry is dropped once ``is_newest`` says no."""
     if not settings.resend_api_key or not to:
         return False
     owns = client is None
     client = client or httpx.Client(timeout=15)
     payload = {"from": settings.email_from, "to": [to], "subject": subject, "html": html}
+    key = str(uuid.uuid4())
     try:
         for wait in (*retry_after, None):
-            error, again = _attempt(settings, payload, client)
+            error, again = _attempt(settings, payload, client, key)
             if not error or not again or wait is None:
                 break
             time.sleep(wait)
+            if not is_newest():
+                break
     finally:
         if owns:
             client.close()
     if stats is not None:
-        stats.record("email", error)
+        stats.record("email", error, app_id)
     return not error
 
 
@@ -118,7 +139,8 @@ RETRY_AFTER = (10, 60, 300)
 
 def notify(settings: Settings, to: str, event: str, app_name: str,
            detail: str = "", host: str = "", client: httpx.Client | None = None,
-           stats: AlertStats | None = None) -> bool:
+           stats: AlertStats | None = None, app_id: int | None = None,
+           is_newest: Callable[[], bool] = lambda: True) -> bool:
     subject, html = render_event(event, app_name, detail, host)
     return send_email(settings, to, subject, html, client=client, stats=stats,
-                      retry_after=RETRY_AFTER)
+                      retry_after=RETRY_AFTER, app_id=app_id, is_newest=is_newest)

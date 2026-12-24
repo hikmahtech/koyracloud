@@ -157,8 +157,9 @@ def create_app(
         else:
             scheduler.launch(*args, on_event=notify_event)
 
-    def notify_event(app_id: int, event: str, detail: str = "") -> None:
-        """Resolve recipient + app info and send an email (fire-and-forget)."""
+    def notify_event(app_id: int, event: str, detail: str = "", topic: str = "deploy") -> None:
+        """Resolve recipient + app info and send an email (fire-and-forget). A
+        newer alert on the same ``topic`` cancels the retries of an older one."""
         with db.session() as s:
             obj = s.get(App, app_id)
             if obj is None:
@@ -173,7 +174,9 @@ def create_app(
             return
         threading.Thread(target=notifier.notify,
                          args=(settings, to, event, name, detail, host),
-                         kwargs={"stats": deployer.alerts}, daemon=True).start()
+                         kwargs={"stats": deployer.alerts, "app_id": app_id,
+                                 "is_newest": deployer.alerts.begin(app_id, topic)},
+                         daemon=True).start()
 
     if deployer.on_event is None:
         deployer.on_event = lambda aid, ev, detail, host: notify_event(aid, ev, detail)
@@ -653,8 +656,7 @@ def create_app(
             settings, to, "koyracloud test email",
             notifier._wrap("Test email", "If you got this, email alerts work. 🎉"),
             stats=deployer.alerts)
-        return {"sent": ok, "from": settings.email_from,
-                **({} if ok else {"reason": deployer.alerts.email_error})}
+        return {"sent": ok, "from": settings.email_from}
 
     # ----- team / access (admin-managed invite list) ----------------------
     @app.get("/api/allowed-users")
@@ -1275,8 +1277,8 @@ def create_app(
             return {"owner_login": n.owner_login if n else "",
                     "notify_email": n.notify_email if n else "",
                     "email_configured": bool(settings.resend_api_key),
-                    # Why the newest email from this instance failed; "" if it was sent.
-                    "email_error": deployer.alerts.email_error}
+                    # Why this app's newest email failed; "" if it was sent.
+                    "email_error": deployer.alerts.email_errors.get(app_id, "")}
 
     @app.put("/api/apps/{app_id}/notify", status_code=204)
     def set_notify(app_id: int, body: NotifyIn, login: str = Auth):
@@ -1508,7 +1510,7 @@ def create_app(
     if run_async and settings.uptime_enabled:
         def _on_transition(app_id: int, state: str) -> None:
             print(f"[koyra:uptime] app {app_id} -> {state}", flush=True)
-            notify_event(app_id, "recovered" if state == "up" else "down")
+            notify_event(app_id, "recovered" if state == "up" else "down", topic="uptime")
         monitor.UptimeMonitor(db, settings.uptime_interval,
                               on_transition=_on_transition).start()
 

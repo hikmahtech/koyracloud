@@ -794,7 +794,7 @@ function NotifyCard({ id }) {
           <span className="text-[var(--color-warn)]"> Sending isn't configured on this instance yet (no Resend key).</span>
         )}
         {data?.email_error && (
-          <span className="text-[var(--color-warn)]"> The last email from this instance was not sent: {data.email_error}.</span>
+          <span className="text-[var(--color-warn)]"> The last email for this app was not sent: {data.email_error}.</span>
         )}
       </p>
       {q.isError && <LoadError query={q} what="the alert address" />}

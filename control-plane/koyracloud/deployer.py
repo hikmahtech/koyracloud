@@ -326,7 +326,10 @@ class Deployer:
         self.alerts.record("webhook", error)
         if error:
             print(f"[koyra] notify.on_failure to {host} failed: {error}", file=sys.stderr)
-            return f"[koyra] notify.on_failure was NOT delivered to {host}: {error}"
+            # No reason here: it would tell an app's people which hosts and ports
+            # the control plane can reach.
+            return (f"[koyra] notify.on_failure was NOT delivered to {host}. "
+                    "The control plane's log says why")
         return f"[koyra] notify.on_failure delivered to {host}"
 
     def _send_failure_webhook(self, db: Database, deploy_id: int, url: str,
@@ -758,20 +761,25 @@ class Deployer:
             # anyway. The email and the webhook leave the platform, so there they go.
             for_log = self._hide_known(db, app_id, env=False, url_logins=False)
             raw, msg = msg, self._hide_known(db, app_id)(msg)
-            emit(f"[koyra] FAILED: {for_log(raw)}", "failed")
-            for hint in detect_log_hints([*build_log_lines, raw]):
-                emit(f"[koyra] Hint: {hint}")
-            # Full traceback goes to the server's stderr only, never the UI log.
-            print(f"{type(exc).__name__}:", for_log(traceback.format_exc()), file=sys.stderr)
-            self._fire(app_id, "deploy_failed", msg, hosts[0] if hosts else "")
-            # Machine-readable failure webhook (issue #61). Only reachable once
-            # the manifest parsed — a failure before that (e.g. a clone error)
-            # can't know the URL. Flush first so the log tail we POST includes
-            # the FAILED line + hints just emitted.
-            if manifest is not None and manifest.notify and manifest.notify.on_failure:
-                dlog.flush()
-                emit(self._post_failure_webhook(
-                    db, deploy_id, manifest.notify.on_failure, app_name, msg))
+            emit(f"[koyra] FAILED: {for_log(raw)}")
+            try:
+                for hint in detect_log_hints([*build_log_lines, raw]):
+                    emit(f"[koyra] Hint: {hint}")
+                # Full traceback goes to the server's stderr only, never the UI log.
+                print(f"{type(exc).__name__}:", for_log(traceback.format_exc()), file=sys.stderr)
+                self._fire(app_id, "deploy_failed", msg, hosts[0] if hosts else "")
+                # Machine-readable failure webhook (issue #61). Only reachable once
+                # the manifest parsed — a failure before that (e.g. a clone error)
+                # can't know the URL. Flush first so the log tail we POST includes
+                # the FAILED line + hints just emitted.
+                if manifest is not None and manifest.notify and manifest.notify.on_failure:
+                    dlog.flush()
+                    emit(self._post_failure_webhook(
+                        db, deploy_id, manifest.notify.on_failure, app_name, msg))
+            finally:
+                # Last: the live log view stops at a final status, and would miss
+                # any line written after it.
+                dlog.flush("failed")
         finally:
             dlog.flush()   # tail of the log (e.g. failure hints past the last status)
             if dest is not None:

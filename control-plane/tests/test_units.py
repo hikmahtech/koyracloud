@@ -1584,11 +1584,12 @@ def test_failed_docker_command_does_not_quote_its_arguments():
 class _Resend:
     """Answers with each item in turn: a status code, or an exception to raise."""
     def __init__(self, *answers):
-        self.answers, self.calls = list(answers), 0
+        self.answers, self.calls, self.keys = list(answers), 0, set()
 
     def post(self, url, headers=None, json=None):
         import httpx
         self.calls += 1
+        self.keys.add(headers["Idempotency-Key"])
         a = self.answers.pop(0)
         if isinstance(a, Exception):
             raise a
@@ -1598,12 +1599,12 @@ class _Resend:
 def test_failed_email_is_logged_counted_and_cleared(caplog):
     from koyracloud import notifier
     s, stats = Settings(resend_api_key="re_test"), notifier.AlertStats()
-    send = lambda c, **k: notifier.send_email(s, "to@x.com", "s", "b", client=c, stats=stats, **k)  # noqa: E731
+    send = lambda c, **k: notifier.send_email(s, "to@x.com", "s", "b", client=c, stats=stats, app_id=7, **k)  # noqa: E731
     assert send(_Resend(403)) is False
-    assert stats.failed["email"] == 1 and stats.email_error == "Resend answered 403"
+    assert stats.failed["email"] == 1 and stats.email_errors == {7: "Resend answered 403"}
     assert "403: the reason" in caplog.text and "re_test" not in caplog.text
     assert send(_Resend(200)) is True
-    assert stats.failed["email"] == 1 and stats.email_error == ""
+    assert stats.failed["email"] == 1 and stats.email_errors == {7: ""}
 
 
 def test_email_is_retried_only_when_that_can_help(monkeypatch):
@@ -1618,11 +1619,24 @@ def test_email_is_retried_only_when_that_can_help(monkeypatch):
         waits.clear()
         c = _Resend(*answers)
         ok = notifier.notify(s, "to@x.com", "down", "app", client=c, stats=stats)
+        assert len(c.keys) == 1             # one key, so Resend sends it once
         return ok, c.calls, list(waits)
     assert run(httpx.ConnectError("x"), 503, 200) == (True, 3, [10, 60])
     assert run(403) == (False, 1, [])
     assert run(429, 429, 429, 429) == (False, 4, [10, 60, 300])
     assert stats.failed["email"] == 2       # once per alert, not once per try
+
+
+def test_an_older_alert_is_not_retried_after_a_newer_one(monkeypatch):
+    from koyracloud import notifier
+    s, stats = Settings(resend_api_key="re_test"), notifier.AlertStats()
+    down = stats.begin(7, "uptime")
+    other = stats.begin(7, "cron:nightly")
+    monkeypatch.setattr(notifier.time, "sleep", lambda _: stats.begin(7, "uptime"))   # recovered
+    c = _Resend(503, 200)
+    assert notifier.notify(s, "to@x.com", "down", "app", client=c, stats=stats, app_id=7,
+                           is_newest=down) is False
+    assert c.calls == 1 and other()
 
 
 def test_cron_emails():

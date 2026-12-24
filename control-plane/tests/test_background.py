@@ -333,8 +333,71 @@ def test_cron_alerts_on_the_change_only(env):
         env["docker"].job_exit = code
         scheduler.launch(env["db"], env["docker"], env["settings"], env["crypto"], jid,
                          on_event=lambda *a: seen.append(a))
-    assert seen == [(app_id, "cron_failed", f"{name} (exit code 3)"),
-                    (app_id, "cron_recovered", name)]
+    assert seen == [(app_id, "cron_failed", f"{name} (exit code 3)", f"cron:{name}"),
+                    (app_id, "cron_recovered", name, f"cron:{name}")]
+
+
+def test_cron_alert_with_overlapping_runs(env):
+    """Run 1 is still going when run 2 succeeds; then run 1 fails."""
+    jid = _add_cron(env["db"], _make_app(env["db"], live=True))
+    seen = []
+
+    def report():
+        scheduler.report_change(env["db"], jid, lambda *a: seen.append(a[1]))
+    with env["db"].session() as s:
+        s.add_all([CronRun(id=1, cron_job_id=jid, status="running"),
+                   CronRun(id=2, cron_job_id=jid, status="success")])
+        s.commit()
+    report()
+    with env["db"].session() as s:
+        s.get(CronRun, 1).status = "failed"
+        s.commit()
+    report()
+    assert seen == []           # the newest run is fine
+
+
+def test_missed_cron_alert_goes_out_with_the_next_run(env, monkeypatch, capsys):
+    jid = _add_cron(env["db"], _make_app(env["db"], live=True))
+    env["docker"].job_exit = 1
+    seen = []
+    args = (env["db"], env["docker"], env["settings"], env["crypto"], jid)
+    with monkeypatch.context() as m:
+        m.setattr(env["db"], "session", _locked_after(env["db"], 2))
+        scheduler.launch(*args, on_event=lambda *a: seen.append(a[1]))   # does not raise
+    assert seen == [] and "could not send its alert" in capsys.readouterr().out
+    scheduler.launch(*args, on_event=lambda *a: seen.append(a[1]))
+    assert seen == ["cron_failed"]
+
+
+def _locked_after(db, good):
+    """db.session, but every call after the first ``good`` ones fails."""
+    real, calls = db.session, []
+
+    def session():
+        calls.append(1)
+        if len(calls) > good:
+            raise RuntimeError("database is locked")
+        return real()
+    return session
+
+
+def test_webhook_result_is_written_before_the_final_status(env, monkeypatch):
+    import koyracloud.deployer as dep_mod
+    app_id = _make_app(env["db"])
+    did = _mk_deploy(env["db"], app_id)
+    during = []
+
+    def post(*_, **__):
+        with env["db"].session() as s:
+            during.append(s.get(Deploy, did).status)
+        return httpx.Response(200)
+    monkeypatch.setattr(dep_mod.httpx, "post", post)
+    Deployer(settings=env["settings"], docker=_CrashingDocker(), crypto=env["crypto"],
+             cloner=make_fake_cloner(NOTIFY_MANIFEST),
+             redis_admin=env["redis_admin"]).run_deploy(env["db"], did)
+    assert len(during) == 1 and during[0] != "failed"
+    with env["db"].session() as s:
+        assert s.get(Deploy, did).status == "failed"
 
 
 def test_interrupted_cron_run_alerts(env):
@@ -666,7 +729,7 @@ def test_lost_failure_webhook_is_in_the_deploy_log(env, monkeypatch, capsys, ans
     with env["db"].session() as s:
         d = s.get(Deploy, did)
         assert d.status == "failed" and d.finished_at
-        assert f"NOT delivered to hooks.example.com: {why}" in d.log
+        assert "NOT delivered to hooks.example.com." in d.log and why not in d.log
         assert "s3cret-path" not in d.log       # the path of a chat webhook is its password
     err = capsys.readouterr().err
     assert why in err and "s3cret-path" not in err
@@ -838,3 +901,15 @@ def _new_app_deploy(env, name):
         s.add(dep)
         s.commit()
         return app.id, dep.id
+
+
+def test_old_database_gets_the_cron_alert_mark(env):
+    from sqlalchemy import text
+    db = env["db"]
+    jid = _add_cron(db, _make_app(db, live=True))
+    with db.engine.begin() as c:
+        c.execute(text("ALTER TABLE cron_jobs DROP COLUMN alerted"))
+    db._migrate()
+    db._migrate()
+    with db.session() as s:
+        assert s.get(CronJob, jid).alerted is False
