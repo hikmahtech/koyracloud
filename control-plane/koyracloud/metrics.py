@@ -16,7 +16,7 @@ from sqlalchemy import distinct, func
 
 from koyracloud.backup import BackupLoop
 from koyracloud.db import Database
-from koyracloud.models import App, Deploy, Hit, UptimeState
+from koyracloud.models import App, CronJob, CronRun, Deploy, Hit, UptimeState
 from koyracloud.monitor import _primary_host
 
 # A Redis pinger returns True when the control plane can reach the shared Redis.
@@ -40,6 +40,7 @@ def _metric(name: str, value, labels: dict[str, str] | None = None) -> str:
 def render(db: Database, *, redis_ping: RedisPing | None = None,
            redis_users_missing: RedisUsersMissing | None = None,
            backups: BackupLoop | None = None,
+           alerts_failed: dict[str, int] | None = None,
            now: dt.datetime | None = None) -> str:
     """Render the full /metrics body (text exposition format 0.0.4)."""
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -75,6 +76,20 @@ def render(db: Database, *, redis_ping: RedisPing | None = None,
         for status, count in s.query(Deploy.status, func.count()).group_by(Deploy.status):
             out.append(_metric("koyracloud_deploys_total", count, {"status": status}))
 
+        # The newest finished run of each job. The email goes out once, when a job
+        # starts to fail; this stays 1 for as long as it does.
+        newest = (s.query(func.max(CronRun.id)).filter(CronRun.status.in_(("success", "failed")))
+                  .group_by(CronRun.cron_job_id))
+        out += ["# HELP koyracloud_cron_last_run_failed The newest finished run of a cron job failed (1/0).",
+                "# TYPE koyracloud_cron_last_run_failed gauge"]
+        for app_name, job, status in (
+                s.query(App.name, CronJob.name, CronRun.status)
+                .join(CronJob, CronJob.app_id == App.id)
+                .join(CronRun, CronRun.cron_job_id == CronJob.id)
+                .filter(CronRun.id.in_(newest)).order_by(App.name, CronJob.name)):
+            out.append(_metric("koyracloud_cron_last_run_failed", int(status == "failed"),
+                               {"app": app_name, "job": job}))
+
         # Per-app usage from the built-in analytics beacon. Only apps that embed
         # /_k/a.js report hits; every app gets a series (0 when none) so each is
         # visible. Visitors are the cookieless daily-rotating hash → a privacy-
@@ -107,6 +122,12 @@ def render(db: Database, *, redis_ping: RedisPing | None = None,
         out += ["# HELP koyracloud_redis_acl_users_missing Apps whose Redis user is missing, so they cannot log in.",
                 "# TYPE koyracloud_redis_acl_users_missing gauge",
                 _metric("koyracloud_redis_acl_users_missing", missing)]
+
+    if alerts_failed is not None:
+        out += ["# HELP koyracloud_alerts_failed_total Alerts that were not delivered, since start.",
+                "# TYPE koyracloud_alerts_failed_total counter",
+                *(_metric("koyracloud_alerts_failed_total", n, {"channel": c})
+                  for c, n in sorted(alerts_failed.items()))]
 
     if backups is not None:
         out += ["# HELP koyracloud_backup_age_seconds Seconds since the last good DB backup (since start if none).",

@@ -86,6 +86,13 @@ class Database:
                     with self.engine.begin() as conn:
                         conn.execute(text(f"ALTER TABLE users ADD COLUMN {col} {typ}"))
 
+        # cron_jobs gained the alert mark after its release.
+        if "cron_jobs" in insp.get_table_names() and "alerted" not in {
+                c["name"] for c in insp.get_columns("cron_jobs")}:
+            with self.engine.begin() as conn:
+                conn.execute(text(
+                    "ALTER TABLE cron_jobs ADD COLUMN alerted BOOLEAN DEFAULT FALSE NOT NULL"))
+
         # api_tokens gained a scope, an expiry and an app list after release.
         if "api_tokens" in insp.get_table_names():
             t_cols = {c["name"] for c in insp.get_columns("api_tokens")}

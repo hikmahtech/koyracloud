@@ -99,6 +99,15 @@ def test_login_without_github_app_stores_nothing(env, monkeypatch):
     assert u.github_token_encrypted == "" and u.github_token_expires_at is None
 
 
+def test_refused_sign_in_logs_the_login(env, monkeypatch, caplog):
+    monkeypatch.setattr(auth, "exchange_code", lambda *a, **k: ("stranger", TOKEN))
+    c = _client(env)
+    c.cookies.set(auth.OAUTH_STATE_COOKIE, "xyz")
+    r = c.get("/api/auth/callback?code=abc&state=xyz", follow_redirects=False)
+    assert r.status_code == 403
+    assert "sign-in refused: stranger" in caplog.text and "ghu_live" not in caplog.text
+
+
 def test_authorize_url_drops_scope_for_github_app():
     assert "scope=read%3Auser" in auth.authorize_url("cid", "https://k/cb", "st")
     assert "scope" not in auth.authorize_url("cid", "https://k/cb", "st", scope="")

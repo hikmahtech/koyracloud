@@ -34,6 +34,7 @@ from koyracloud.dockerfile import render_dockerfile
 from koyracloud.healthcheck_preflight import detect_healthcheck_hint
 from koyracloud.manifest import Manifest, parse_manifest
 from koyracloud.models import App, AppAnalytics, AppPin, BuiltImage, CronJob, Deploy
+from koyracloud.notifier import AlertStats
 from koyracloud.stack_render import render_stack, worker_service_name
 
 
@@ -266,6 +267,7 @@ class Deployer:
     redis_admin: "redisbus.RedisAdmin | None" = None
     # on_event(app_id, event, detail, host) — fired on deploy_live / deploy_failed.
     on_event: Callable[[int, str, str, str], None] | None = None
+    alerts: AlertStats = field(default_factory=AlertStats)
     _locks: dict = field(default_factory=dict)
     _locks_guard: threading.Lock = field(default_factory=threading.Lock)
 
@@ -306,24 +308,40 @@ class Deployer:
             return lambda _: "(hidden: could not check it for secret values)"
 
     def _post_failure_webhook(self, db: Database, deploy_id: int, url: str,
-                              app_name: str, error: str) -> None:
+                              app_name: str, error: str) -> str:
         """Best-effort machine-readable failure notification (issue #61): POST
         the failure + log tail to the manifest's ``notify.on_failure`` URL. This
         is the structured sibling of the email alert (notifier, fired via
         on_event) — an automation/webhook target, not a human inbox. Strictly
-        fire-and-forget: any error (bad URL, timeout, DB hiccup) is swallowed so
-        a broken webhook can never crash or delay the deploy-failure path."""
+        best-effort: no error (bad URL, timeout, DB hiccup) can break the
+        deploy-failure path. Returns the outcome for the deploy log. That names
+        the host only: a chat webhook's path is its password."""
+        host = "the webhook"
         try:
-            with db.session() as s:
-                d = s.get(Deploy, deploy_id)
-                log, app_id = d.log or "", d.app_id
-            log = self._hide_known(db, app_id)(log)   # before the cut
-            tail = "\n".join(log.splitlines()[-50:])
-            httpx.post(url, json={"app": app_name, "deploy_id": deploy_id,
-                                  "status": "failed", "error": error,
-                                  "log_tail": tail}, timeout=10)
-        except Exception:  # noqa: BLE001 — never let a webhook break the deploy
-            pass
+            host = httpx.URL(url).host
+            status = self._send_failure_webhook(db, deploy_id, url, app_name, error)
+            error = "" if status < 300 else f"HTTP {status}"
+        except Exception as e:  # noqa: BLE001 - never let a webhook break the deploy
+            error = type(e).__name__
+        self.alerts.record("webhook", error)
+        if error:
+            print(f"[koyra] notify.on_failure to {host} failed: {error}", file=sys.stderr)
+            # No reason here: it would tell an app's people which hosts and ports
+            # the control plane can reach.
+            return (f"[koyra] notify.on_failure was NOT delivered to {host}. "
+                    "The control plane's log says why")
+        return f"[koyra] notify.on_failure delivered to {host}"
+
+    def _send_failure_webhook(self, db: Database, deploy_id: int, url: str,
+                              app_name: str, error: str) -> int:
+        with db.session() as s:
+            d = s.get(Deploy, deploy_id)
+            log, app_id = d.log or "", d.app_id
+        log = self._hide_known(db, app_id)(log)   # before the cut
+        tail = "\n".join(log.splitlines()[-50:])
+        return httpx.post(url, json={"app": app_name, "deploy_id": deploy_id,
+                                     "status": "failed", "error": error,
+                                     "log_tail": tail}, timeout=10).status_code
 
     def _get_redis_admin(self) -> "redisbus.RedisAdmin":
         if self.redis_admin is None:
@@ -755,8 +773,8 @@ class Deployer:
             # the FAILED line + hints just emitted.
             if manifest is not None and manifest.notify and manifest.notify.on_failure:
                 dlog.flush()
-                self._post_failure_webhook(db, deploy_id,
-                                           manifest.notify.on_failure, app_name, msg)
+                emit(self._post_failure_webhook(
+                    db, deploy_id, manifest.notify.on_failure, app_name, msg))
         finally:
             dlog.flush()   # tail of the log (e.g. failure hints past the last status)
             if dest is not None:

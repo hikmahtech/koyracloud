@@ -111,3 +111,25 @@ def test_metrics_route_is_unauthenticated_text(client, env):
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/plain")
     assert "koyracloud_apps_total 3" in r.text
+
+
+def test_failed_alerts_and_cron_jobs(env):
+    from koyracloud.models import App, CronJob, CronRun
+    with env["db"].session() as s:
+        a = App(name="c", repo_url="https://github.com/o/r", owner_login="o", subdomain_token="c")
+        s.add(a)
+        s.flush()
+        for name, runs in (("bad", ("success", "failed", "running")), ("good", ("failed", "success")),
+                           ("new", ())):
+            j = CronJob(app_id=a.id, name=name, schedule="0 0 * * *", command="true")
+            s.add(j)
+            s.flush()
+            for status in runs:
+                s.add(CronRun(cron_job_id=j.id, status=status))
+                s.flush()
+        s.commit()
+    text = metrics.render(env["db"], alerts_failed={"webhook": 2, "email": 0})
+    assert 'koyracloud_cron_last_run_failed{app="c",job="bad"} 1' in text
+    assert 'koyracloud_cron_last_run_failed{app="c",job="good"} 0' in text
+    assert 'job="new"' not in text
+    assert 'koyracloud_alerts_failed_total{channel="webhook"} 2' in text

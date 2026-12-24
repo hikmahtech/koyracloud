@@ -116,6 +116,11 @@ class SecretIn(BaseModel):
     value: str
 
 
+class NotifyIn(BaseModel):
+    """No default: a missing or misspelled key used to clear the address (#97)."""
+    notify_email: str   # "" turns the app's own alerts off
+
+
 class DeployTrigger(BaseModel):
     # Same guard as AppCreate.branch: this ref reaches `git clone`/`git fetch`
     # as an argument, so a leading "-" would be read as an option, not a ref.

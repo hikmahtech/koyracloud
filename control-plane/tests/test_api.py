@@ -1007,3 +1007,39 @@ def test_deploy_log_stream_sends_keepalive_while_quiet(client, env, monkeypatch)
     assert "data: 12:00:00 cloning\n\n" in body
     assert ": keepalive\n\n" in body
     assert body.endswith("event: done\ndata: live\n\n")
+
+
+def test_notify_needs_the_right_key_and_reports_a_lost_email(client):
+    aid = client.post("/api/apps", json={"name": "n", "repo_url": "https://github.com/o/r"}).json()["id"]
+    url = f"/api/apps/{aid}/notify"
+    assert client.put(url, json={"notify_email": "ops@example.com"}).status_code == 204
+    for wrong in ({}, {"email": "new@example.com"}, {"notify_email": None}):
+        assert client.put(url, json=wrong).status_code == 422
+    got = client.get(url).json()
+    assert got["notify_email"] == "ops@example.com" and got["email_error"] == ""
+    assert client.put(url, json={"notify_email": ""}).status_code == 204
+    assert client.get(url).json()["notify_email"] == ""
+
+
+def test_deploy_log_stream_waits_for_the_lines_after_the_final_status(client, env, monkeypatch):
+    import datetime as dt
+
+    from koyracloud import app as app_mod
+    from koyracloud.models import Deploy
+    aid = client.post("/api/apps", json={"name": "s", "repo_url": "https://github.com/o/r"}).json()["id"]
+    with env["db"].session() as s:
+        d = Deploy(app_id=aid, status="building", log="one\n")
+        s.add(d)
+        s.commit()
+        did = d.id
+    steps = [{"status": "failed", "log": "one\nFAILED\n"},
+             {"log": "one\nFAILED\nwebhook\n", "finished_at": dt.datetime.now(dt.timezone.utc)}]
+
+    def step(_):
+        with env["db"].session() as s:
+            for k, v in steps.pop(0).items():
+                setattr(s.get(Deploy, did), k, v)
+            s.commit()
+    monkeypatch.setattr(app_mod.time, "sleep", step)
+    body = client.get(f"/api/deploys/{did}/logs").text
+    assert body.index("data: webhook") < body.index("event: done")
