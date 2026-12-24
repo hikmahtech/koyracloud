@@ -50,6 +50,10 @@ class Cloudflare:
     def configured(self) -> bool:
         return bool(self.settings.cloudflare_api_token and self.settings.cloudflare_zone_id)
 
+    def _log(self, method: str, path: str, why: str) -> None:
+        path = path.replace(self.settings.cloudflare_zone_id, "<zone>")
+        print(f"[koyra:cf] {method} {path} failed: {why[:300].strip()}", flush=True)
+
     def _request(self, method: str, path: str, **kw) -> dict | None:
         """Authenticated API call. Returns the parsed ``result`` on success,
         None on any failure (network, non-2xx, or ``success: false``) — a
@@ -63,9 +67,12 @@ class Cloudflare:
                 **kw)
             data = r.json()
             if r.status_code >= 300 or not data.get("success", False):
+                why = "; ".join(f"{e.get('code')} {e.get('message')}" for e in data.get("errors") or [])
+                self._log(method, path, f"HTTP {r.status_code} {why}")
                 return None
             return data.get("result") or {}
-        except Exception:  # noqa: BLE001 — failures are non-fatal by design
+        except Exception as e:  # noqa: BLE001 — failures are non-fatal by design
+            self._log(method, path, type(e).__name__)
             return None
         finally:
             if owns:

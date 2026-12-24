@@ -58,6 +58,11 @@ class ToolError(Exception):
     """A tool call failed. The text is ours and safe to show."""
 
 
+class Unavailable(ToolError):
+    """The control plane could not find this out now, for example the state of
+    the services while docker does not answer."""
+
+
 class Refused(Exception):
     """This server must not run like this. The text is ours and safe to show."""
 
@@ -155,7 +160,8 @@ class Api:
                 "Accept-Encoding": "identity", "User-Agent": f"koyracloud-mcp/{VERSION}"})
             resp = conn.getresponse()
             if resp.status != 200:
-                raise ToolError(http_problem(resp.status, resp.getheader("Retry-After")))
+                raise (Unavailable if resp.status == 503 else ToolError)(
+                    http_problem(resp.status, resp.getheader("Retry-After")))
             body = resp.read(MAX_RESPONSE + 1)
         except (OSError, http.client.HTTPException) as e:
             # The type only: some of these errors quote what was sent.
@@ -432,8 +438,17 @@ def whoami(api: Api) -> str:
         "\nThe token expires soon: tell the owner to replace it." if left < 14 else "")
 
 
+def service_state(api: Api, route: str, **ids: int) -> tuple[object, str]:
+    """What runs, and a note when that is unknown now."""
+    try:
+        return api.get(route, **ids), ""
+    except Unavailable:
+        return None, "\nThe control plane cannot tell what is running now. \"-\" means unknown, not stopped."
+
+
 def apps(api: Api) -> str:
-    listed, status = rows(api.get("/api/apps")), api.get("/api/apps/status")
+    listed = rows(api.get("/api/apps"))
+    status, note = service_state(api, "/api/apps/status")
     lines = ["id | name | repo | branch | auto-deploy | latest deploy | deployed at | host "
              "| running/desired | webhook"]
     for a in listed[:200]:
@@ -443,13 +458,13 @@ def apps(api: Api) -> str:
             field(a, "auto_deploy"), field(a, "latest_status", WORD),
             field(a, "last_deployed_at", TIME), field(a, "primary_host", HOST),
             f"{field(st, 'running')}/{field(st, 'desired')}", webhook(a))))
-    return result(f"apps: {len(listed)}", lines)
+    return result(f"apps: {len(listed)}{note}", lines)
 
 
 def app_detail(api: Api, app: str | int) -> str:
     a = find_app(api, app)
     i = a.get("id")
-    st = api.get("/api/apps/{app_id}/status", app_id=i)
+    st, note = service_state(api, "/api/apps/{app_id}/status", app_id=i)
     up = api.get("/api/apps/{app_id}/uptime", app_id=i)
     bg = api.get("/api/apps/{app_id}/background", app_id=i)
     bg = bg if isinstance(bg, dict) else {}
@@ -465,6 +480,8 @@ def app_detail(api: Api, app: str | int) -> str:
         f"{field(up, 'uptime_24h')}% of {field(up, 'samples_24h')} checks"]
     lines += [f"worker {field(w, 'name', NAME)}: running {field(w, 'running')}/{field(w, 'desired')}"
               for w in rows(bg.get("workers"))]
+    if bg.get("workers_unknown") is True:
+        lines.append("workers: unknown now")
     # The command stays out: people put secrets in commands.
     lines += [f"cron job {field(j, 'id')} {field(j, 'name', NAME)}: \"{field(j, 'schedule', CRON)}\" UTC, "
               f"enabled {field(j, 'enabled')}, last run {field(j, 'last_run_at', TIME)} "
@@ -472,7 +489,7 @@ def app_detail(api: Api, app: str | int) -> str:
     errors = st.get("errors") if isinstance(st, dict) else None
     for e in (errors if isinstance(errors, list) else [])[:5]:
         lines.append("task error: " + " ".join(safe_lines(e)[0])[:300])
-    return result("app health", lines)
+    return result("app health" + note, lines)
 
 
 def deploys(api: Api, app: str | int, limit: int = 10) -> str:

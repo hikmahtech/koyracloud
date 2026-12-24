@@ -15,7 +15,7 @@ from typing import Callable
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from sqlalchemy import func, or_
 
 from koyracloud import (analytics, audit, auth, github, metrics as kmetrics, monitor,
@@ -27,7 +27,8 @@ from koyracloud.crypto import CryptoBox
 from koyracloud.db import Database
 from koyracloud.deployer import (ACTIVE_STATUSES, Deployer, _aware, fail_orphaned_deploys,
                                  is_in_flight, snapshot_active_deploys)
-from koyracloud.docker_ctl import LOG_CUT_NOTICE, CLIDockerControl, DockerControl
+from koyracloud.docker_ctl import (LOG_CUT_NOTICE, CLIDockerControl, DockerControl,
+                                   DockerUnavailable)
 from koyracloud.models import (AllowedUser, ApiToken, ApiTokenEvent, App, AppAnalytics, AppMember,
                                 AppNotify, AppPin, AppRedis, CronJob, CronRun, Deploy,
                                 Domain, DomainCert, EnvVar, Hit, Secret, User,
@@ -434,9 +435,41 @@ def create_app(
         return a
 
     # ----- health / auth routes ------------------------------------------
+    # The database and docker must have worked once since the start. That stops a
+    # rollout to a version that cannot use them. They are not asked again: swarm
+    # kills a task that fails its health check, with the deploys it is running, and
+    # that helps neither a slow docker nor a busy database.
+    ready = threading.Event()
+
+    def _wait_until_ready() -> None:
+        while not ready.is_set():
+            try:
+                with db.session() as s:
+                    s.query(App.id).first()
+                docker.ping()
+                ready.set()
+            except Exception as e:  # noqa: BLE001
+                print(f"[koyra] not ready yet: {type(e).__name__}: {e}", flush=True)
+                if not run_async:
+                    return
+                time.sleep(2)
+
+    if run_async:
+        threading.Thread(target=_wait_until_ready, daemon=True).start()
+    else:
+        _wait_until_ready()
+
     @app.get("/api/health")
     def health():
+        if not ready.is_set():
+            raise HTTPException(status_code=503, detail=(
+                "not ready: the database or docker has not worked yet. See the log"))
         return {"status": "ok"}
+
+    @app.exception_handler(DockerUnavailable)
+    def docker_unavailable(request: Request, exc: DockerUnavailable):
+        print(f"[koyra] {request.url.path}: {exc}", flush=True)
+        return JSONResponse({"detail": "docker did not answer, so the state is unknown"}, 503)
 
     # Prometheus scrape target (unauthenticated; reached in-cluster over the
     # `monitoring` overlay). Exposes only platform-unique signal — per-app
@@ -649,7 +682,7 @@ def create_app(
         try:
             repos = github.list_repos(token)
         except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"GitHub API error: {exc}") from exc
+            raise HTTPException(status_code=503, detail=f"GitHub API error: {exc}") from exc
         return {**out, "connected": True, "repos": repos}
 
     @app.post("/api/test-email")
@@ -901,11 +934,18 @@ def create_app(
             out.ssl_status = d.cert.ssl_status or None
             out.verified = d.cert.ssl_status == "active"
             out.records = [DnsRecord(**r) for r in cloudflare.records_for(d.host)]
+            if len(out.records) < 2:
+                out.problem = ("Cloudflare did not answer, so the record for the certificate "
+                               "is missing below. Reload the page")
             # Only when ownership hasn't auto-validated (rare with the proxied
             # traffic CNAME) does the customer need the extra TXT record.
             if d.cert.ownership_status != "active" and d.cert.ownership_name:
                 out.records.append(DnsRecord(
                     type="TXT", name=d.cert.ownership_name, value=d.cert.ownership_value))
+        elif cloudflare.configured and not _in_zone(d.host):
+            # Not the server's IP address: this host must point to Cloudflare.
+            out.problem = ("this domain is not registered with Cloudflare yet. Click verify to "
+                           "try again. The control plane's log has the reason")
         else:
             out.dns_ok = _dns_ok(d.host)
         return out
@@ -1064,7 +1104,7 @@ def create_app(
                 pass
         except Exception as e:  # noqa: BLE001
             print(f"[koyra] could not remove stack koyra-{name}: {e}", flush=True)
-            raise HTTPException(status_code=502, detail=(
+            raise HTTPException(status_code=503, detail=(
                 "the app was not deleted: docker could not remove its services, so it may "
                 "still be running. Try again")) from e
         with db.session() as s:
@@ -1238,8 +1278,14 @@ def create_app(
             # Backfill: a custom host with no cert yet (added before the feature,
             # or while CF was unconfigured) gets registered/adopted here.
             cert = _ensure_cert(s, target)
+            if cert is None and cloudflare.configured and not _in_zone(target.host):
+                raise HTTPException(status_code=503, detail=(
+                    "Cloudflare did not register this domain. The control plane's log has the reason"))
             if cert is not None and cert.cf_hostname_id:
                 info = cloudflare.get_custom_hostname(cert.cf_hostname_id)
+                if info is None and cloudflare.configured:
+                    raise HTTPException(status_code=503, detail=(
+                        "Cloudflare did not give the state of this domain. Try again later"))
                 if info:
                     cert.ssl_status = info["ssl_status"]
                     cert.ownership_status = info["status"]
@@ -1376,6 +1422,7 @@ def create_app(
             name = obj.name
             redis_on = s.get(AppRedis, app_id) is not None
             redacted = redactor_for(s, obj, login) if _is_scoped_token(login) else str
+            has_live = s.query(Deploy.id).filter_by(app_id=app_id, status="live").first() is not None
             cron = []
             for j in s.query(CronJob).filter_by(app_id=app_id).order_by(CronJob.name).all():
                 last = (s.query(CronRun).filter_by(cron_job_id=j.id)
@@ -1386,9 +1433,15 @@ def create_app(
                     "last_run_at": utc_iso(j.last_run_at),
                     "next_run_at": utc_iso(scheduler.next_run(j)),
                     "last_status": last.status if last else None,
+                    # Due, but skipped at every tick until a deploy is live (#100).
+                    "waiting_for_deploy": not has_live,
                 })
+        try:
+            workers, unknown = _worker_status(name), False
+        except DockerUnavailable:
+            workers, unknown = [], True
         return {"redis": {"enabled": redis_on, "prefix": name},
-                "workers": _worker_status(name), "cron": cron}
+                "workers": workers, "workers_unknown": unknown, "cron": cron}
 
     @app.get("/api/apps/{app_id}/workers/{worker}/logs")
     def worker_logs(app_id: int, worker: str, tail: int = 200, login: str = Auth):
@@ -1558,7 +1611,8 @@ def create_app(
             print(f"[koyra:uptime] app {app_id} -> {state}", flush=True)
             notify_event(app_id, "recovered" if state == "up" else "down", topic="uptime")
         monitor.UptimeMonitor(db, settings.uptime_interval,
-                              on_transition=_on_transition).start()
+                              on_transition=_on_transition,
+                              services=docker.services_overview).start()
 
     if run_async and settings.redis_admin_password:
         redisbus.AclReconciler(db, crypto, deployer._get_redis_admin()).start()

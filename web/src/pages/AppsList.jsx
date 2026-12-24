@@ -25,7 +25,9 @@ export function StatusBadge({ status }) {
 }
 
 export function RunningDot({ st }) {
-  if (!st || !st.exists)
+  if (!st)
+    return <span className="mono text-xs text-[var(--color-muted)]" title="The state of this app could not be read">unknown</span>;
+  if (!st.exists)
     return <span className="mono text-xs text-[var(--color-muted)]">offline</span>;
   const healthy = st.running >= st.desired && st.desired > 0;
   const c = healthy ? "var(--color-acid)" : st.running > 0 ? "#febc2e" : "var(--color-danger)";
@@ -40,9 +42,11 @@ export function RunningDot({ st }) {
 export default function AppsList() {
   const appsQ = useQuery({ queryKey: ["apps"], queryFn: listApps });
   const { data: apps = [], isLoading } = appsQ;
-  const { data: status = {} } = useQuery({
+  const statusQ = useQuery({
     queryKey: ["apps-status"], queryFn: getAppsStatus, refetchInterval: 30000,
   });
+  // After a failed refresh the old answer is not the state of now.
+  const status = (!statusQ.isError && statusQ.data) || {};
 
   if (isLoading) return <p className="mono text-[var(--color-muted)]">loading apps…</p>;
 
@@ -82,7 +86,7 @@ export default function AppsList() {
                   </span>
                 )}
                 <span className="mono text-xs text-[var(--color-muted)] hidden sm:inline">{app.branch}</span>
-                <RunningDot st={status[String(app.id)]} />
+                {!statusQ.isLoading && <RunningDot st={status[String(app.id)]} />}
                 <StatusBadge status={app.latest_status} />
               </div>
             </Link>

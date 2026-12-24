@@ -26,7 +26,7 @@ def test_an_app_that_could_not_be_stopped_is_not_deleted(client, env, app_id):
         raise RuntimeError("`docker stack` exited 1")
     works, env["docker"].remove = env["docker"].remove, broken
     r = client.delete(f"/api/apps/{app_id}")
-    assert r.status_code == 502 and "was not deleted" in r.json()["detail"]
+    assert r.status_code == 503 and "was not deleted" in r.json()["detail"]
     assert client.get(f"/api/apps/{app_id}").status_code == 200
     env["docker"].remove = works
     assert client.delete(f"/api/apps/{app_id}").status_code == 204

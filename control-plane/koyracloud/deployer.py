@@ -30,7 +30,7 @@ from koyracloud.build_hints import detect_log_hints
 from koyracloud.config import Settings
 from koyracloud.crypto import CryptoBox
 from koyracloud.db import Database
-from koyracloud.docker_ctl import DockerControl
+from koyracloud.docker_ctl import DockerControl, DockerUnavailable
 from koyracloud.dockerfile import ARG_NAME, render_dockerfile
 from koyracloud.healthcheck_preflight import detect_healthcheck_hint
 from koyracloud.manifest import Manifest, parse_manifest
@@ -439,10 +439,21 @@ class Deployer:
         emitted: set[str] = set()
         saw_updating: set[str] = set()
         pending = services
+
+        def status(svc: str) -> dict:
+            """Nothing while docker does not answer: keep waiting, up to the deadline."""
+            try:
+                return self.docker.service_status(svc)
+            except DockerUnavailable as e:
+                if str(e) not in emitted:
+                    emitted.add(str(e))
+                    emit(f"[koyra] {e}; still waiting")
+                return {"unknown": str(e)}
+
         while True:
             still = []
             for svc in pending:
-                st = self.docker.service_status(svc)
+                st = status(svc)
                 errs = st.get("errors") or [
                     t["error"] for t in st.get("tasks", []) if t.get("error")]
                 if errs:
@@ -474,7 +485,10 @@ class Deployer:
                 return
             if time.monotonic() >= deadline:
                 svc = still[0]
-                st = self.docker.service_status(svc)
+                st = status(svc)
+                if st.get("unknown"):
+                    raise RuntimeError(
+                        f"cannot tell whether {svc} started: {st['unknown']}. It may be running")
                 detail = last_err.get(svc) or (
                     "no task error reported — check the service logs (task "
                     f"state: {(st.get('tasks') or [{}])[0].get('state', 'not scheduled')})")

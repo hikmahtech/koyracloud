@@ -389,6 +389,18 @@ def test_all_jobs_and_workers_are_listed(web):
     assert not failed and text.count('"@daily" UTC') == 40 and text.count("worker w") == 40
 
 
+def test_apps_are_listed_while_docker_does_not_answer(web):
+    web.answers |= {"/api/apps": [{"id": 1, "name": "shop"}], "/api/apps/status": raw(503),
+                    "/api/apps/1/status": raw(503), "/api/apps/1/uptime": {"up": True},
+                    "/api/apps/1/background": {"workers": [], "workers_unknown": True, "cron": []}}
+    for name, args in (("koyra_apps", {}), ("koyra_app", {"app": "shop"})):
+        text, failed = call(web.api, name, **args)
+        assert not failed and "shop" in text and "means unknown, not stopped" in text
+    assert "up True" in text and "workers: unknown now" in text
+    web.answers["/api/apps/status"] = raw(429)
+    assert call(web.api, "koyra_apps")[1]        # any other failure is still an error
+
+
 def test_an_app_whose_name_is_a_number(web):
     web.answers |= {"/api/apps": [{"id": 7, "name": "shop"}, {"id": 12, "name": "7"}, {"id": 13, "name": "2048"}],
                     "/api/apps/7/deploys": [], "/api/apps/12/deploys": [], "/api/apps/13/deploys": []}

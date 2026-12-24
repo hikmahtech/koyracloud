@@ -37,21 +37,32 @@ def _primary_host(app: App) -> str | None:
 
 
 def check_once(db: Database, prober: Prober, *, now: dt.datetime | None = None,
-               down_threshold: int = DOWN_THRESHOLD) -> list[tuple[int, str]]:
+               down_threshold: int = DOWN_THRESHOLD,
+               services: Callable[[], dict] | None = None) -> list[tuple[int, str]]:
     """Probe every app that has gone live + has a host. Returns transitions as
     (app_id, "up"|"down").
+
+    ``services`` lists the swarm services. An app without one is down whatever
+    the probe says: Traefik answers its address with a 404, which looks like an
+    app that has no page at "/" (#100).
 
     Probes run with no DB session open. A sweep takes about a second per app,
     and doing it inside one session held SQLite's write lock for the whole
     sweep, so other writes failed with 'database is locked' (#127)."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    targets: list[tuple[int, str]] = []
+    targets: list[tuple[int, str, str]] = []
     with db.session() as s:
         for app in s.query(App).all():
             host = _primary_host(app)
             if host and any(d.status == "live" for d in app.deploys):
-                targets.append((app.id, host))
-    results = [(app_id, prober(f"https://{host}/")) for app_id, host in targets]
+                targets.append((app.id, app.name, host))
+    probed = [(app_id, name, prober(f"https://{host}/")) for app_id, name, host in targets]
+    try:
+        running = services() if services else None
+    except Exception:  # noqa: BLE001 - docker did not answer: go by the probes
+        running = None
+    results = [(app_id, ok and (running is None or f"koyra-{name}_{name}" in running))
+               for app_id, name, ok in probed]
 
     transitions: list[tuple[int, str]] = []
     with db.session() as s:
@@ -105,11 +116,13 @@ def uptime_summary(db: Database, app_id: int, now: dt.datetime | None = None) ->
 class UptimeMonitor:
     def __init__(self, db: Database, interval: int,
                  on_transition: Callable[[int, str], None] | None = None,
-                 prober: Prober = http_prober):
+                 prober: Prober = http_prober,
+                 services: Callable[[], dict] | None = None):
         self.db = db
         self.interval = interval
         self.on_transition = on_transition
         self.prober = prober
+        self.services = services
         self._stop = threading.Event()
 
     def run(self):
@@ -117,7 +130,7 @@ class UptimeMonitor:
         self._stop.wait(min(self.interval, 30))
         while not self._stop.is_set():
             try:
-                for app_id, state in check_once(self.db, self.prober):
+                for app_id, state in check_once(self.db, self.prober, services=self.services):
                     if self.on_transition:
                         self.on_transition(app_id, state)
             except Exception:  # noqa: BLE001 — never let the loop die

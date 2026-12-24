@@ -33,7 +33,7 @@ export default function AppDetail() {
 
   const appQ = useQuery({ queryKey: ["app", id], queryFn: () => getApp(id) });
   const app = appQ.data;
-  const { data: status } = useQuery({
+  const { data: status, isError: statusUnknown } = useQuery({
     queryKey: ["status", id], queryFn: () => getStatus(id), refetchInterval: 30000,
   });
   const { data: uptime } = useQuery({
@@ -72,7 +72,7 @@ export default function AppDetail() {
           <div className="flex items-center gap-3 flex-wrap">
             <h1 className="font-display text-3xl">{app.name}</h1>
             <StatusBadge status={app.latest_status} />
-            <RuntimePill status={status} />
+            <RuntimePill status={status} unknown={statusUnknown} />
             <UptimePill uptime={uptime} />
           </div>
           <div className="flex items-center gap-4 mt-2 text-sm">
@@ -124,7 +124,9 @@ export default function AppDetail() {
   );
 }
 
-function RuntimePill({ status }) {
+function RuntimePill({ status, unknown }) {
+  if (unknown)
+    return <span className="mono text-xs text-[var(--color-muted)]" title="The state of this app could not be read">· state unknown</span>;
   if (!status) return null;
   if (!status.exists)
     return <span className="mono text-xs text-[var(--color-muted)]">· not deployed</span>;
@@ -396,8 +398,8 @@ function BackgroundTab({ id }) {
   if (!data) return q.isError
     ? <LoadError query={q} what="background services" />
     : <p className="mono text-[var(--color-muted)]">loading…</p>;
-  const { redis, workers, cron } = data;
-  const empty = !redis.enabled && workers.length === 0 && cron.length === 0;
+  const { redis, workers, workers_unknown: unknown, cron } = data;
+  const empty = !unknown && !redis.enabled && workers.length === 0 && cron.length === 0;
   return (
     <div className="max-w-3xl space-y-7">
       {empty && (
@@ -410,7 +412,9 @@ function BackgroundTab({ id }) {
 
       <section className="space-y-3">
         <div className="eyebrow">Workers</div>
-        {workers.length === 0
+        {unknown
+          ? <p className="mono text-xs text-[var(--color-danger)]">Docker did not answer, so the state of the workers is unknown.</p>
+          : workers.length === 0
           ? <p className="mono text-xs text-[var(--color-muted)]">No workers.</p>
           : <div className="card divide-y divide-[var(--color-line)]">
               {workers.map((w) => <WorkerRow key={w.name} id={id} w={w} />)}
@@ -521,6 +525,7 @@ function CronRow({ id, job }) {
       <div className="mono text-[11px] text-[var(--color-muted)] mt-1.5 truncate">$ {job.command}</div>
       <div className="mono text-[11px] text-[var(--color-muted)] mt-1">
         {!job.enabled ? "disabled"
+          : job.waiting_for_deploy ? "not running: this app has no live deploy yet"
           : !job.next_run_at ? "next run: unknown (bad schedule)"
           : new Date(job.next_run_at) <= Date.now() ? "next run: due now"
           : <>next run: <Time value={job.next_run_at} /> ({fmtIn(job.next_run_at)})</>}
@@ -613,6 +618,16 @@ function DomainsTab({ id }) {
                         className="text-xs text-[var(--color-danger)] hover:underline linkbtn">remove</button>
               </div>
             </div>
+            {d.problem && (
+              <div className="flex items-center justify-between gap-3 pl-5">
+                <p className="text-xs text-[var(--color-danger)]">{d.problem[0].toUpperCase() + d.problem.slice(1)}.</p>
+                {!d.records?.length && (
+                  <button onClick={() => verMut.mutate(d.id)} disabled={verMut.isPending} className="text-xs text-acid hover:underline linkbtn">
+                    {verMut.isPending ? "checking…" : "verify"}
+                  </button>
+                )}
+              </div>
+            )}
             {d.records?.length > 0 && (
               <div className="space-y-2 pl-5">
                 <div className="flex items-center justify-between">
