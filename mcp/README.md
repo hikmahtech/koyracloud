@@ -64,7 +64,8 @@ The server refuses to start if either file is a symlink, belongs to someone else
 other users. Do not put the token in the `claude mcp add` command, in `--env` or in a `.mcp.json`:
 those are saved as plain text.
 
-**4. Register it** for your user, not in a project:
+**4. Register it** for your user, not in a project. First run `/usr/bin/python3 --version`. If it is
+older than 3.11, as on macOS and Ubuntu 22.04, install a newer Python and use its full path below:
 
 ```sh
 claude mcp add --transport stdio --scope user koyracloud -- /usr/bin/python3 -I /usr/local/lib/koyracloud-mcp/server.py

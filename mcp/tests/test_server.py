@@ -314,6 +314,8 @@ SECRETS = [
     "got koyra_" + "a1" * 20, "got eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl", f"got {R}", f"HASHED={R}==",
     "DB_PASSWORD=x&hunter2,y", "PASSWORD:          hunter2", '{"password": ["hunter2", "b"], "n": 1}',
     r'{"password": "x\"hunter2"}', "MY_SECRET=x;hunter2}",
+    '"secrets": {"a": {"b": "c"}, "d": "hunter2"}', '{"tokens": [["a"], "hunter2"]}',
+    "user[password]=hunter2&x=1", "password[0]=hunter2", "a=1&password%3Dhunter2", "user%5Bpassword%5D%3Dhunter2",
     "DB_PASS=hunter2", "PGPASS=hunter2", "smtpPass: hunter2", "postgres://app:hun/ter2@db/x",
     "psql --password hunter2 -h db", "run --api-token 'two words'", "ENV DB_PASSWORD hunter2", "-pass hunter2",
     r'"-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----\n"',
@@ -373,6 +375,14 @@ def test_a_search_says_what_it_did_not_see(web):
     web.answers["/api/deploys/1/log"] = {"status": "failed", "log": "x" * 900 + " ERROR boom"}
     text, _ = call(web.api, "koyra_deploy_log", deploy_id=1, grep="error")
     assert "lines shown: 1 of 1" in text and "ERROR boom" in text and "older lines" not in text
+
+
+def test_all_jobs_and_workers_are_listed(web):
+    jobs = [{"id": i, "name": f"job-{i}", "schedule": "@daily"} for i in range(1, 41)]
+    web.answers |= {"/api/apps": [{"id": 1, "name": "shop"}], "/api/apps/1/status": {}, "/api/apps/1/uptime": {},
+                    "/api/apps/1/background": {"cron": jobs, "workers": [{"name": f"w{i}"} for i in range(40)]}}
+    text, failed = call(web.api, "koyra_app", app="shop")
+    assert not failed and text.count('"@daily" UTC') == 40 and text.count("worker w") == 40
 
 
 def test_an_app_whose_name_is_a_number(web):

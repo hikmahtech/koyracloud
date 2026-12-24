@@ -23,6 +23,9 @@ from koyracloud.deployer import GIT_TOKEN_SECRET, MANIFEST_ENV
 from koyracloud.docker_ctl import DockerControl
 from koyracloud.models import App, AppRedis, BuiltImage, CronJob, CronRun, Deploy
 
+LOG_CHARS = 10_000          # the newest part of a run's log that is stored
+LOG_CUT_NOTICE = "[koyra] log cut: only the newest part is shown\n"
+
 
 def _utcnow() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
@@ -196,7 +199,8 @@ def launch(db: Database, docker: DockerControl, settings: Settings,
         exit_code, log = docker.run_job(name, image, command, env=env,
                                         networks=[settings.traefik_network],
                                         timeout=settings.cron_job_timeout)
-        log = log[-10000:]
+        if len(log) > LOG_CHARS:
+            log = LOG_CUT_NOTICE + log[-LOG_CHARS:]
         status = "success" if exit_code == 0 else "failed"
     except Exception as exc:  # noqa: BLE001 — record the failure, never raise out
         status, exit_code = "failed", None

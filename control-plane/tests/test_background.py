@@ -277,6 +277,16 @@ def test_launch_runs_job_and_records_success(env):
         assert s.get(CronJob, jid).last_run_at is not None
 
 
+def test_a_long_run_log_says_it_was_cut(env):
+    jid = _add_cron(env["db"], _make_app(env["db"], live=True))
+    for size, cut in ((10_000, False), (10_001, True)):
+        env["docker"].job_log = "x" * size
+        run_id = scheduler.launch(env["db"], env["docker"], env["settings"], env["crypto"], jid)
+        with env["db"].session() as s:
+            log = s.get(CronRun, run_id).log
+        assert log.startswith("[koyra] log cut") is cut and log.endswith("x" * 10_000)
+
+
 def test_launch_uses_built_image_tag_for_live_commit(env):
     # Deploys tag images `<commit12>-<args-hash>`; launch must run THAT tag,
     # not the bare commit tag (which is no longer pushed).

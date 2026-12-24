@@ -63,7 +63,6 @@ BAD_TOKENS_PER_MINUTE = 10          # per client IP
 TOKEN_EVENTS_KEPT = 5000            # per token, for refused calls and writes each
 TOKEN_EVENTS_SHOWN = 20             # the same, on the Team page
 UNKNOWN_TOKEN = "?"                 # never a real name: names are slugs
-LOG_CUT_NOTICE = "[koyra] log cut: only the newest part is shown\n"
 
 
 def cut_log(text: str) -> str:
@@ -72,7 +71,7 @@ def cut_log(text: str) -> str:
     if len(lines) <= SCOPED_LOG_LINES and len(text) <= SCOPED_LOG_CHARS:
         return text
     tail = "\n".join(lines[-(SCOPED_LOG_LINES - 1):])
-    return LOG_CUT_NOTICE + tail[-(SCOPED_LOG_CHARS - len(LOG_CUT_NOTICE)):]
+    return scheduler.LOG_CUT_NOTICE + tail[-(SCOPED_LOG_CHARS - len(scheduler.LOG_CUT_NOTICE)):]
 
 
 def _ensure_sqlite_dir(db_url: str) -> None:

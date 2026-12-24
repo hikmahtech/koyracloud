@@ -220,11 +220,14 @@ _MASKS = [(re.compile(p), r) for p, r in (
     # A password can hold a raw "/", so with a ":" go up to the last "@".
     (r"://[^/\s:@]{0,200}:\S{1,300}@", "://[masked]@"),
     (r"://[^/\s]{1,300}@", "://[masked]@"),
-    # "key": value, as in JSON: the rest of the object stays readable.
+    # "key": value, as in JSON: the rest of the object stays readable, unless the
+    # value has brackets inside it. Then all up to the end of the line goes.
     (rf"(?i)({_KEYWORD}\\?[\"'][ \t]{{0,20}}(?:=>|[:=])[ \t]{{0,20}}\\?)"
-     rf"(?:{_QUOTED}|[\[{{][^\]}}\n]*[\]}}]?|[^\s,;&\"'}}]+)", r"\1[masked]"),
+     rf"(?:{_QUOTED}|[\[{{][^\[\]{{}}\n]*[\]}}]|[\[{{][^\n]*|[^\s,;&\"'}}]+)", r"\1[masked]"),
     # key=value: up to the next space, since a password can hold any other sign.
-    (rf"(?i)({_KEYWORD}[ \t]{{0,3}}(?:=>|[:=])[ \t]{{0,20}})(?:{_QUOTED}|\S+)", r"\1[masked]"),
+    # Also user[key]=value and user%5Bkey%5D%3Dvalue, as in forms and URLs.
+    (rf"(?i)({_KEYWORD}(?:\]|\[\w{{0,40}}\]|%5D|%5B\w{{0,40}}%5D|%22){{0,3}}[ \t]{{0,3}}"
+     rf"(?:=>|[:=]|%3D|%3A)[ \t]{{0,20}})(?:{_QUOTED}|\S+)", r"\1[masked]"),
     # --password value, and ENV NAME value in a Dockerfile.
     (rf"(?i)((?<![\w-])(?:--?|ENV[ \t]{{1,3}})[\w-]{{0,40}}{_KEYWORD}[ \t]{{1,3}})(?:{_QUOTED}|[^\s-]\S*)",
      r"\1[masked]"),
@@ -348,7 +351,7 @@ WORD = r"[a-z_]{1,30}"
 TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)"
 REF = r"[A-Za-z0-9._/-]{1,128}"
 HOST = r"[a-z0-9.-]{1,253}"
-CRON = r"[A-Za-z0-9*,/?# -]{1,64}"
+CRON = r"@[a-z]{1,20}|[A-Za-z0-9*,/?# -]{1,64}"
 
 
 def field(row: object, key: str, pattern: str | None = None) -> str:
@@ -457,11 +460,11 @@ def app_detail(api: Api, app: str | int) -> str:
         f"uptime: up {field(up, 'up')} since {field(up, 'since', TIME)}, last 24 h "
         f"{field(up, 'uptime_24h')}% of {field(up, 'samples_24h')} checks"]
     lines += [f"worker {field(w, 'name', NAME)}: running {field(w, 'running')}/{field(w, 'desired')}"
-              for w in rows(bg.get("workers"))[:30]]
+              for w in rows(bg.get("workers"))]
     # The command stays out: people put secrets in commands.
     lines += [f"cron job {field(j, 'id')} {field(j, 'name', NAME)}: \"{field(j, 'schedule', CRON)}\" UTC, "
               f"enabled {field(j, 'enabled')}, last run {field(j, 'last_run_at', TIME)} "
-              f"{field(j, 'last_status', WORD)}" for j in rows(bg.get("cron"))[:30]]
+              f"{field(j, 'last_status', WORD)}" for j in rows(bg.get("cron"))]
     errors = st.get("errors") if isinstance(st, dict) else None
     for e in (errors if isinstance(errors, list) else [])[:5]:
         lines.append("task error: " + " ".join(safe_lines(e)[0])[:300])
