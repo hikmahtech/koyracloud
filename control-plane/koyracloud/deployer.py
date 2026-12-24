@@ -731,7 +731,7 @@ class Deployer:
                 json.dumps(build_args, sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest()[:12]
             image = f"{base}:{commit[:12]}-{args_hash}"
-            wanted = image
+            wanted = same_code = image
             # The base image is a build input too: without it, a security update of
             # the runtime image reaches no app until its next commit (#94).
             on_runtime = not manifest.uses_dockerfile and manifest.runtime != "go"
@@ -748,8 +748,8 @@ class Deployer:
                     wanted = image
             # Skip the build only when an image with these inputs was already built
             # + pushed by a prior deploy: it's in the registry, so the redeploy is a
-            # pure swarm service deploy. First choice is the image of the old deploy
-            # to bring back, then the last one that went live (so a forced rebuild
+            # pure swarm service deploy. First choice is the image that this deploy
+            # asks for, whatever its base image, then the last one that went live (so a forced rebuild
             # stays and a broken one does not), then the last one built.
             def fits(tag):  # noqa: ANN001, ANN202 - a column
                 return (tag == wanted) | tag.startswith(f"{wanted}-", autoescape=True)
@@ -760,8 +760,8 @@ class Deployer:
                 last_built = s.query(BuiltImage.tag).filter(
                     BuiltImage.app_id == app_id, fits(BuiltImage.tag),
                 ).order_by(BuiltImage.id.desc()).limit(1).scalar()
-            # Other build values since then: that image does not fit any more.
-            if not (old_image == wanted or old_image.startswith(f"{wanted}-")):
+            # Another commit or other build values: that image does not fit any more.
+            if not (old_image == same_code or old_image.startswith(f"{same_code}-")):
                 old_image = ""
             built = old_image or last_live or last_built
             flags: tuple[str, ...] = ()

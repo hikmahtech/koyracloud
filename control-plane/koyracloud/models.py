@@ -120,8 +120,8 @@ class Deploy(Base):
     ref: Mapped[str] = mapped_column(String(128), default="main")
     commit: Mapped[str] = mapped_column(String(40), default="")
     log: Mapped[str] = mapped_column(Text, default="")
-    # The image that went live. Set from the start on a redeploy of an old deploy:
-    # one commit can have several images, and that one must come back.
+    # The image that went live. Set from the start when a deploy must reuse one (a
+    # redeploy of an old deploy, a new route): a commit can have several images.
     image: Mapped[str] = mapped_column(String(255), default="", server_default="")
     # Build again, without the cache. Kept here to survive a restart.
     rebuild: Mapped[bool] = mapped_column(default=False, server_default=false())

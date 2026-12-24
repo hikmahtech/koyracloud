@@ -196,9 +196,11 @@ def create_app(
 
         Returns the new deploy id (caller schedules it after commit) or None.
         """
-        if not any(d.status == "live" for d in obj.deploys):
+        live = next((d for d in obj.deploys if d.status == "live"), None)
+        if live is None:
             return None
-        dep = Deploy(app_id=obj.id, ref=obj.branch, status="pending")
+        # With its image: a new route is no reason to change what runs.
+        dep = Deploy(app_id=obj.id, ref=obj.branch, status="pending", image=live.image)
         s.add(dep)
         s.flush()
         return dep.id

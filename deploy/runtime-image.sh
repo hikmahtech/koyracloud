@@ -20,8 +20,13 @@ REGISTRY=${KOYRA_REGISTRY:-127.0.0.1:5000}
 RUNTIME=${KOYRA_RUNTIME_IMAGE:-$REGISTRY/koyracloud-runtime:latest}
 
 case "$RUNTIME" in
-  "$REGISTRY"/*) ;;
-  *) echo "==> skipped the base image: you manage $RUNTIME yourself"; exit 0 ;;
+  "$REGISTRY"/*) push=1 ;;
+  *) push=0
+     if docker --context "$CTX" image inspect "$RUNTIME" >/dev/null 2>&1 \
+         || docker --context "$CTX" pull -q "$RUNTIME" >/dev/null 2>&1; then
+       echo "==> kept the base image $RUNTIME: it is not in the instance registry, so you manage it"
+       exit 0
+     fi ;;
 esac
 
 echo "==> building the base image $RUNTIME"
@@ -32,6 +37,11 @@ if [ "$CTX" != default ]; then
   docker save "$RUNTIME" | docker --context "$CTX" load
 fi
 
+if [ "$push" = 0 ]; then
+  echo "warning: $RUNTIME is only on this node, so an image prune deletes it. Push it yourself," \
+    "or unset KOYRA_RUNTIME_IMAGE to use the instance registry" >&2
+  exit 0
+fi
 echo "==> pushing it to the instance registry"
 for _ in $(seq 1 30); do
   err=$(docker --context "$CTX" push "$RUNTIME" 2>&1 >/dev/null) && exit 0

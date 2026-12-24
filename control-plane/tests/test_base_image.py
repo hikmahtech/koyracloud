@@ -22,7 +22,7 @@ def deploy(client, env):
         assert got["status"] == "live", got["log"]
         image = env["docker"].deployed[-1][1]["services"]["shop"]["image"]
         return image, got["log"], len(env["docker"].builds)
-    run.app_id = app_id
+    run.app_id, run.cloner = app_id, env["deployer"].cloner
     return run
 
 
@@ -88,18 +88,46 @@ def test_a_rebuild_survives_a_restart(deploy, env):
     assert fail_orphaned_deploys(env["db"], 1800, snapshot) == [(deploy.app_id, "main", True, "")]
 
 
-def test_deploys_from_before_the_columns(tmp_path):
+def test_deploys_from_before_the_columns_get_their_image(tmp_path):
     db = Database(f"sqlite:///{tmp_path}/old.db")
     db.create_all()
     with db.engine.begin() as c:
         for col in ("image", "rebuild"):
             c.execute(text(f"ALTER TABLE deploys DROP COLUMN {col}"))
-        c.execute(text("INSERT INTO deploys (app_id, status, ref, \"commit\", log, created_at) "
-                       "VALUES (1, 'live', 'main', 'c', '', '2026-01-01 00:00:00')"))
+        for app, status, commit, day in ((1, "superseded", SHA, 2), (1, "live", SHA, 4), (1, "failed", SHA, 5),
+                                         (2, "live", "0" * 40, 5), (2, "superseded", "", 5)):
+            c.execute(text(
+                "INSERT INTO deploys (app_id, status, ref, \"commit\", log, created_at, finished_at) "
+                f"VALUES ({app}, '{status}', 'main', '{commit}', '', '2026-01-01', '2026-01-0{day} 00:00:00')"))
+        for app, tag, day in ((1, "r/a:deadbeefcafe-h1", 1), (1, "r/a:deadbeefcafe-h2", 3),
+                              (2, "r/b:deadbeefcafe-h1", 1)):
+            c.execute(text("INSERT INTO built_images (app_id, tag, created_at) "
+                           f"VALUES ({app}, '{tag}', '2026-01-0{day} 00:00:00')"))
+    db.create_all()
     db.create_all()
     with db.session() as s:
-        d = s.query(Deploy).one()
-        assert (d.image, d.rebuild) == ("", False)
+        assert [d.image for d in s.query(Deploy).order_by(Deploy.id)] == [
+            "r/a:deadbeefcafe-h1", "r/a:deadbeefcafe-h2", "", "", ""]
+        assert not any(d.rebuild for d in s.query(Deploy))
+
+
+def test_a_new_domain_keeps_the_running_image(deploy, client, env):
+    env["docker"].base_id = "sha256:aaaaaaaaaaaa1111"
+    first = deploy()[0]
+    env["docker"].base_id = "sha256:bbbbbbbbbbbb2222"
+    assert client.post(f"/api/apps/{deploy.app_id}/domains", json={"host": "www.example.org"}).status_code < 300
+    web = env["docker"].deployed[-1][1]["services"]["shop"]
+    assert "www.example.org" in str(web) and web["image"] == first
+    assert len(env["docker"].builds) == 1
+    # A new commit is still deployed as itself.
+    env["deployer"].cloner = lambda *a: new_commit(*a)
+    cloner = deploy.cloner
+
+    def new_commit(*a):
+        cloner(*a)
+        return "1" * 40
+    client.post(f"/api/apps/{deploy.app_id}/domains", json={"host": "two.example.org"})
+    assert ":111111111111-" in env["docker"].deployed[-1][1]["services"]["shop"]["image"]
 
 
 def test_a_failed_pull_is_reported(deploy, env):

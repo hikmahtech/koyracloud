@@ -89,11 +89,24 @@ class Database:
         # deploys gained the image and the rebuild mark after release.
         if "deploys" in insp.get_table_names():
             d_cols = {c["name"] for c in insp.get_columns("deploys")}
-            for col, typ in (("image", "VARCHAR(255) DEFAULT '' NOT NULL"),
-                             ("rebuild", "BOOLEAN DEFAULT FALSE NOT NULL")):
-                if col not in d_cols:
-                    with self.engine.begin() as conn:
-                        conn.execute(text(f"ALTER TABLE deploys ADD COLUMN {col} {typ}"))
+            if "rebuild" not in d_cols:
+                with self.engine.begin() as conn:
+                    conn.execute(text(
+                        "ALTER TABLE deploys ADD COLUMN rebuild BOOLEAN DEFAULT FALSE NOT NULL"))
+            if "image" not in d_cols:
+                with self.engine.begin() as conn:
+                    if self.engine.dialect.name == "sqlite":    # see api_tokens below
+                        conn.execute(text("BEGIN IMMEDIATE"))
+                    conn.execute(text(
+                        "ALTER TABLE deploys ADD COLUMN image VARCHAR(255) DEFAULT '' NOT NULL"))
+                    # Older deploys: the last image built for the commit by then.
+                    conn.execute(text(
+                        "UPDATE deploys SET image = COALESCE((SELECT b.tag FROM built_images b "
+                        "WHERE b.app_id = deploys.app_id "
+                        "AND b.tag LIKE '%:' || substr(deploys.\"commit\", 1, 12) || '-%' "
+                        "AND (deploys.finished_at IS NULL OR b.created_at <= deploys.finished_at) "
+                        "ORDER BY b.id DESC LIMIT 1), '') "
+                        "WHERE status IN ('live', 'superseded') AND \"commit\" <> ''"))
 
         # cron_jobs gained the alert mark after its release.
         if "cron_jobs" in insp.get_table_names() and "alerted" not in {
