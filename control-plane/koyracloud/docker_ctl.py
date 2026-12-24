@@ -19,6 +19,19 @@ def _text(v: str | bytes | None) -> str:
     return v if isinstance(v, str) else v.decode(errors="replace")
 
 
+LOG_CUT_NOTICE = "[koyra] log cut: only the newest part is shown\n"
+
+
+def newest_part(log: str, chars: int) -> str:
+    """The end of a log, with a notice when it was cut. The first word goes too:
+    it can be the second half of a secret, which masking would not recognise."""
+    if len(log) <= chars:
+        return log
+    tail = log[-chars:]
+    rest = tail if log[-chars - 1].isspace() else (tail.split(None, 1)[1:] or [""])[0]
+    return LOG_CUT_NOTICE + rest
+
+
 class DockerControl(Protocol):
     def image_build(self, tag: str, context_dir: str,
                     build_args: dict | None = None,
@@ -253,5 +266,5 @@ class CLIDockerControl:
                 out = out.decode(errors="replace")
             raise TimeoutError(
                 f"cron job {name} did not finish within {timeout}s; "
-                f"output so far:\n{out[-4000:]}") from exc
+                f"output so far:\n{newest_part(out, 4000)}") from exc
         return r.returncode, (r.stdout or "") + (r.stderr or "")

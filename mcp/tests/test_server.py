@@ -316,6 +316,9 @@ SECRETS = [
     r'{"password": "x\"hunter2"}', "MY_SECRET=x;hunter2}",
     '"secrets": {"a": {"b": "c"}, "d": "hunter2"}', '{"tokens": [["a"], "hunter2"]}',
     "user[password]=hunter2&x=1", "password[0]=hunter2", "a=1&password%3Dhunter2", "user%5Bpassword%5D%3Dhunter2",
+    "credentials={'user': 'bob', 'pw': 'hunter2'}", "tokens=['abc', 'hunter2']", "PASSWORD := hunter2",
+    "password          = hunter2", "DB_PASSWORD      : hunter2", '{"passwords": ["ab]cd", "hunter2"]}',
+    "https://b.example.com/f?a=1&X-Amz-Signature=hunter2", "https://c.example.com/c?sv=2024&sig=hunter2%3D",
     "DB_PASS=hunter2", "PGPASS=hunter2", "smtpPass: hunter2", "postgres://app:hun/ter2@db/x",
     "psql --password hunter2 -h db", "run --api-token 'two words'", "ENV DB_PASSWORD hunter2", "-pass hunter2",
     r'"-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----\n"',
@@ -372,6 +375,7 @@ def test_a_search_says_what_it_did_not_see(web):
         "status": "failed", "log": "[koyra] log cut: only the newest part is shown\nx\nfine\n"}
     text, _ = call(web.api, "koyra_deploy_log", deploy_id=1, grep="error")
     assert "older lines exist" in text and "not searched" in text
+    assert srv.safe_lines("timed out\n[koyra] log cut: only the newest part is shown\nx")[1]
     web.answers["/api/deploys/1/log"] = {"status": "failed", "log": "x" * 900 + " ERROR boom"}
     text, _ = call(web.api, "koyra_deploy_log", deploy_id=1, grep="error")
     assert "lines shown: 1 of 1" in text and "ERROR boom" in text and "older lines" not in text

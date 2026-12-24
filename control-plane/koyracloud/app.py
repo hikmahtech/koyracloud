@@ -27,7 +27,7 @@ from koyracloud.crypto import CryptoBox
 from koyracloud.db import Database
 from koyracloud.deployer import (ACTIVE_STATUSES, Deployer, _aware, fail_orphaned_deploys,
                                  is_in_flight, snapshot_active_deploys)
-from koyracloud.docker_ctl import CLIDockerControl, DockerControl
+from koyracloud.docker_ctl import LOG_CUT_NOTICE, CLIDockerControl, DockerControl
 from koyracloud.models import (AllowedUser, ApiToken, ApiTokenEvent, App, AppAnalytics, AppMember,
                                 AppNotify, AppPin, AppRedis, CronJob, CronRun, Deploy,
                                 Domain, DomainCert, EnvVar, Hit, Secret, User,
@@ -71,7 +71,7 @@ def cut_log(text: str) -> str:
     if len(lines) <= SCOPED_LOG_LINES and len(text) <= SCOPED_LOG_CHARS:
         return text
     tail = "\n".join(lines[-(SCOPED_LOG_LINES - 1):])
-    return scheduler.LOG_CUT_NOTICE + tail[-(SCOPED_LOG_CHARS - len(scheduler.LOG_CUT_NOTICE)):]
+    return LOG_CUT_NOTICE + tail[-(SCOPED_LOG_CHARS - len(LOG_CUT_NOTICE)):]
 
 
 def _ensure_sqlite_dir(db_url: str) -> None:

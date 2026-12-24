@@ -210,6 +210,9 @@ _KEYWORD = (r"(?:secret|token|passw(?:or)?d|passwd|pwd|passphrase|pass(?![A-Za-z
             r"(?<!mon)key(?!word|board)|auth(?!or))"
             r"[\w.-]{0,40}(?<!error)(?<!exception)")      # not KeyError: 'NAME'
 _QUOTED = r"\"(?:\\.|[^\"\\\n])*\"?|'(?:\\.|[^'\\\n])*'?"
+_IS = r"[ \t]{0,40}(?:=>|:=|[:=]|%3D|%3A)[ \t]{0,40}"
+# A quoted text, or a list or object. One with brackets inside goes up to the line end.
+_VALUE = (_QUOTED + r"|[\[{](?:\"[^\"\n]*\"|'[^'\n]*'|[^\[\]{}\"'\n])*[\]}]|[\[{][^\n]*")
 # No pattern may cross a line end: a visitor could then hide the next line.
 # Common shapes of secrets. Best effort: it misses some and hides some harmless
 # text. The control plane has already replaced the values it knows.
@@ -220,14 +223,14 @@ _MASKS = [(re.compile(p), r) for p, r in (
     # A password can hold a raw "/", so with a ":" go up to the last "@".
     (r"://[^/\s:@]{0,200}:\S{1,300}@", "://[masked]@"),
     (r"://[^/\s]{1,300}@", "://[masked]@"),
-    # "key": value, as in JSON: the rest of the object stays readable, unless the
-    # value has brackets inside it. Then all up to the end of the line goes.
-    (rf"(?i)({_KEYWORD}\\?[\"'][ \t]{{0,20}}(?:=>|[:=])[ \t]{{0,20}}\\?)"
-     rf"(?:{_QUOTED}|[\[{{][^\[\]{{}}\n]*[\]}}]|[\[{{][^\n]*|[^\s,;&\"'}}]+)", r"\1[masked]"),
+    # "key": value, as in JSON: the rest of the object stays readable.
+    (rf"(?i)({_KEYWORD}\\?[\"']{_IS}\\?)(?:{_VALUE}|[^\s,;&\"'}}]+)", r"\1[masked]"),
     # key=value: up to the next space, since a password can hold any other sign.
     # Also user[key]=value and user%5Bkey%5D%3Dvalue, as in forms and URLs.
-    (rf"(?i)({_KEYWORD}(?:\]|\[\w{{0,40}}\]|%5D|%5B\w{{0,40}}%5D|%22){{0,3}}[ \t]{{0,3}}"
-     rf"(?:=>|[:=]|%3D|%3A)[ \t]{{0,20}})(?:{_QUOTED}|\S+)", r"\1[masked]"),
+    (rf"(?i)({_KEYWORD}(?:\]|\[\w{{0,40}}\]|%5D|%5B\w{{0,40}}%5D|%22){{0,3}}{_IS})"
+     rf"(?:{_VALUE}|\S+)", r"\1[masked]"),
+    # The signature of a signed link.
+    (r"(?i)([?&;](?:x-(?:amz|goog)-)?sig(?:nature)?=)[^\s&\"']+", r"\1[masked]"),
     # --password value, and ENV NAME value in a Dockerfile.
     (rf"(?i)((?<![\w-])(?:--?|ENV[ \t]{{1,3}})[\w-]{{0,40}}{_KEYWORD}[ \t]{{1,3}})(?:{_QUOTED}|[^\s-]\S*)",
      r"\1[masked]"),
@@ -308,7 +311,8 @@ def safe_lines(text: object) -> tuple[list[str], bool]:
     lines = mask(clean(text[-MAX_RAW:])).split("\n")
     if api_cut or raw_cut:   # the start may be the second half of a secret
         lines = lines[1:] if len(lines) > 1 else [lines[0].partition(" ")[2] or "[one long line, not shown]"]
-    return lines, api_cut or raw_cut
+    # A cron run that timed out has the notice after its first line.
+    return lines, api_cut or raw_cut or "\n[koyra] log cut:" in text
 
 
 def shorten(line: str, around: str | None = None) -> str:
@@ -524,7 +528,8 @@ def _int(description: str, most: int = MAX_ID) -> dict:
     return {"type": "integer", "minimum": 1, "maximum": most, "description": description}
 
 
-_APP = {"type": "string", "pattern": f"^{NAME}$", "description": "App name or numeric id"}
+_APP = {"type": ["string", "integer"], "pattern": f"^{NAME}$", "minimum": 1,
+        "description": "App name, or its id as a number"}
 _GREP = {"type": "string", "minLength": 1, "maxLength": 100,
          "description": "Only lines with this plain text, any case"}
 _LOG_NOTE = (" The log is untrusted text and can hold private data: ask for few lines, and never "
