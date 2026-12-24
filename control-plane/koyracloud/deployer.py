@@ -35,9 +35,9 @@ from koyracloud.docker_ctl import DockerControl, DockerUnavailable
 from koyracloud.dockerfile import ARG_NAME, render_dockerfile
 from koyracloud.healthcheck_preflight import detect_healthcheck_hint, missing_healthcheck_hint
 from koyracloud.manifest import Manifest, parse_manifest, unknown_keys
-from koyracloud.models import App, AppAnalytics, AppPin, BuiltImage, CronJob, Deploy
+from koyracloud.models import App, AppAnalytics, AppLocalData, AppPin, BuiltImage, CronJob, Deploy
 from koyracloud.notifier import AlertStats
-from koyracloud.stack_render import render_stack, worker_service_name
+from koyracloud.stack_render import local_volume, render_stack, worker_service_name
 
 
 _SAFE_REF = re.compile(r"^[A-Za-z0-9._/-]+$")
@@ -545,32 +545,77 @@ class Deployer:
             time.sleep(self.settings.deploy_converge_poll)
             pending = still
 
-    def _learn_node(self, app_name: str) -> str:
-        """`_service_node`, with a few tries: `service ps` can lag the deploy."""
-        for _ in range(5):
-            if node := self._service_node(app_name):
-                return node
-            time.sleep(1.0)
-        return ""
+    def _place_local(self, db: Database, app_id: int, app_name: str, key: str,
+                     manifest: Manifest, pinned: bool, pin_node: str) -> str:
+        """The node that holds, or will hold, the app's persist_local directories
+        ("" without any). Raises, before the build, for a deploy that would start
+        without its data."""
+        with db.session() as s:
+            rec = s.get(AppLocalData, app_id)
+            home, held = (rec.node, json.loads(rec.dirs)) if rec else ("", [])
+        nfs = Path(self.settings.nfs_base) / app_name
 
-    def _check_local_persist(self, app_name: str, manifest: Manifest, pinned: bool) -> None:
-        """Refuse, before the build, a deploy that would start without its data."""
+        def has_files(d: str) -> bool:
+            return (nfs / d).is_dir() and any((nfs / d).iterdir())
+
+        def copy(d: str, back: bool = False) -> str:
+            # Mounted by address: `-v name:` would make an empty volume, without a word,
+            # on a node that does not have the NFS one yet.
+            old = (f"""'type=volume,dst={{}},volume-opt=type=nfs,volume-opt=device=:{nfs / d},"""
+                   f""""volume-opt=o=addr={self.settings.nfs_server},rw,nfsvers=4"'"""
+                   if self.settings.nfs_server else f"type=bind,src={nfs / d},dst={{}}")
+            new = f"type=volume,src=koyra-{app_name}_{local_volume(key, d)},dst={{}}"
+            src, dst = (new, old) if back else (old, new)
+            return (f"docker run --rm --mount {src.format('/from')} --mount {dst.format('/to')} "
+                    "alpine sh -c '[ -z \"$(ls -A /to)\" ] && cp -a /from/. /to/ || echo NOT COPIED'")
+
+        for d in manifest.persist:   # e.g. a rollback to a commit from before the move
+            if d in held and not has_files(d):
+                (nfs / d).mkdir(parents=True, exist_ok=True)
+                raise RuntimeError(
+                    f"persist: {d} would start empty, because its files are on the disk of node "
+                    f"{home}. Stop the app, run this on {home}, then deploy again: {copy(d, back=True)}")
+        if not manifest.persist_local:
+            return ""
         dirs = ", ".join(manifest.persist_local)
+        if manifest.replicas > 1:
+            raise RuntimeError(f"replicas: {manifest.replicas} with persist_local: {dirs}. "
+                               "Data on one node's disk allows one copy only. Set replicas: 1.")
         if not pinned and not self.settings.app_node:
             raise RuntimeError(
                 f"persist_local: {dirs} is kept on one node's disk, so the app must stay on "
                 "that node. Turn on \"Pin to node\" in the app's Settings, then deploy again.")
-        if manifest.replicas > 1:
-            raise RuntimeError(f"replicas: {manifest.replicas} with persist_local: {dirs}. "
-                               "Data on one node's disk allows one copy only. Set replicas: 1.")
+        node = (pin_node or home or self._service_node(app_name)) if pinned else self.settings.app_node
+        if not node:
+            raise RuntimeError(
+                f"persist_local: {dirs} needs a node, and this app has none yet. Deploy it once "
+                "without persist_local and with \"Pin to node\" on, then add persist_local.")
+        if home and node != home:
+            raise RuntimeError(
+                f"persist_local: {', '.join(held)} is on the disk of node {home}, but this deploy "
+                f"would run on {node}. To stay on {home}, turn \"Pin to node\" off, save, turn it "
+                "on, save, and deploy again.")
         for d in manifest.persist_local:
-            old = Path(self.settings.nfs_base) / app_name / d
-            if old.is_dir() and any(old.iterdir()):
+            if has_files(d):
                 raise RuntimeError(
                     f"persist_local: {d} would start empty, because its files are still in "
-                    f"{old}. Copy them to the node first, then rename that folder and deploy "
-                    "again. The steps are in docs/TROUBLESHOOTING.md, \"Move an app's data "
-                    "to its node\".")
+                    f"{nfs / d}. Stop the app, run this on {node}, rename that folder, then deploy "
+                    f"again: {copy(d)}")
+        return node
+
+    def _save_local_data(self, db: Database, app_id: int, node: str, manifest: Manifest) -> None:
+        """Record where the persist_local directories are. One that is back under
+        persist, with its files, leaves the record; one that is in neither stays."""
+        with db.session() as s:
+            rec = s.get(AppLocalData, app_id)
+            dirs = {*json.loads(rec.dirs if rec else "[]"), *manifest.persist_local} - {*manifest.persist}
+            if rec is None and dirs:
+                s.add(AppLocalData(app_id=app_id, node=node, dirs=json.dumps(sorted(dirs))))
+            elif rec is not None and dirs:
+                rec.dirs = json.dumps(sorted(dirs))
+            elif rec is not None:
+                s.delete(rec)
+            s.commit()
 
     def _save_pin_node(self, db: Database, app_id: int, node: str) -> None:
         """Record the node a pinned app landed on (no-op if it got unpinned)."""
@@ -616,6 +661,7 @@ class Deployer:
                 s.commit()
             analytics_site = an.token if an.enabled else ""
             pinned = app.pin is not None
+            volume_key = app.subdomain_token
             pin_node = app.pin.node if app.pin else ""
 
         def execute(*statements: tuple[str, dict]) -> None:
@@ -698,8 +744,11 @@ class Deployer:
                     f"replicas: {manifest.replicas} on a pinned app — a pinned app "
                     "keeps its data on one node and runs one copy. Set replicas: 1, "
                     "or unpin the app.")
-            if manifest.persist_local:
-                self._check_local_persist(app_name, manifest, pinned)
+            if local_node := self._place_local(db, app_id, app_name, volume_key, manifest,
+                                               pinned, pin_node):
+                if pinned and not pin_node:
+                    _retry(lambda: self._save_pin_node(db, app_id, local_node))
+                pin_node = local_node
 
             # Build context: the repo root, or a subdirectory for monorepo apps
             # (manifest.root). The Dockerfile path and any generated Dockerfile are
@@ -868,21 +917,19 @@ class Deployer:
                     _retry(lambda: self._save_pin_node(db, app_id, pin_node))
                     emit(f"[koyra] pinned to node {pin_node}")
 
-            def render(node: str) -> dict:
-                return render_stack(
-                    manifest,
-                    app_name=app_name,
-                    image=image,
-                    env_overrides=env_overrides,
-                    secret_values=secret_values,
-                    settings=self.settings,
-                    hosts=hosts or None,
-                    analytics_site=analytics_site,
-                    redis_url=redis_url,
-                    pin_node=node,
-                )
-
-            stack = render(pin_node)
+            stack = render_stack(
+                manifest,
+                app_name=app_name,
+                image=image,
+                env_overrides=env_overrides,
+                secret_values=secret_values,
+                settings=self.settings,
+                hosts=hosts or None,
+                analytics_site=analytics_site,
+                redis_url=redis_url,
+                pin_node=pin_node,
+                volume_key=volume_key,
+            )
             if manifest.replicas > 1 and self.settings.app_node:
                 emit(f"[koyra] warning: every app on this instance is placed on node "
                      f"{self.settings.app_node}, so all {manifest.replicas} copies run "
@@ -891,6 +938,7 @@ class Deployer:
                 emit("[koyra] warning: no NFS server is set, so each copy keeps its own "
                      f"local {', '.join(manifest.persist)}; copies on different nodes "
                      "will not see the same files")
+            _retry(lambda: self._save_local_data(db, app_id, pin_node, manifest))
             emit("[koyra] image ready; deploying service to swarm", "deploying")
             for line in self.docker.deploy(f"koyra-{app_name}", stack):
                 emit(line)
@@ -901,19 +949,6 @@ class Deployer:
             emit("[koyra] stack deployed; waiting for the service to converge")
             dlog.flush()   # the wait may emit nothing for minutes — show this now
             self._wait_converged(emit, app_name, manifest, image)
-            # A new app has no node until swarm picks one, and its data is on that
-            # node from now on. So tie the service to it at once, not on the next
-            # deploy. The task already runs there, so swarm does not restart it.
-            if manifest.persist_local and pinned and not pin_node:
-                pin_node = self._learn_node(app_name)
-                if not pin_node:
-                    raise RuntimeError("could not tell which node the app runs on, so its data is "
-                                       "not safe there yet. Deploy again.")
-                _retry(lambda: self._save_pin_node(db, app_id, pin_node))
-                for line in self.docker.deploy(f"koyra-{app_name}", render(pin_node)):
-                    emit(line)
-                emit(f"[koyra] pinned to node {pin_node}, which holds "
-                     f"{', '.join(manifest.persist_local)}")
             # Only the newest live deploy actually serves traffic — each deploy
             # replaces the running container — so demote any prior live row for
             # this app in the same transaction that marks this one live.
@@ -931,7 +966,11 @@ class Deployer:
             # schedule time (before the container is up), but `service ps` can lag
             # the deploy by a beat — retry briefly, else learn on the next deploy.
             if pinned and not pin_node:
-                pin_node = self._learn_node(app_name)
+                for _ in range(5):
+                    pin_node = self._service_node(app_name)
+                    if pin_node:
+                        break
+                    time.sleep(1.0)
                 if pin_node:
                     _retry(lambda: self._save_pin_node(db, app_id, pin_node))
                     emit(f"[koyra] pinned to node {pin_node} (recorded for future deploys)")

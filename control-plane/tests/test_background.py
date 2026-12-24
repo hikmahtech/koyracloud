@@ -10,7 +10,7 @@ from koyracloud import redisbus, scheduler
 from koyracloud.deployer import Deployer, _DeployLog
 from koyracloud.docker_ctl import LOG_CUT_NOTICE
 from koyracloud.manifest import parse_manifest
-from koyracloud.models import App, AppPin, AppRedis, BuiltImage, CronJob, CronRun, Deploy, EnvVar
+from koyracloud.models import App, AppLocalData, AppPin, AppRedis, BuiltImage, CronJob, CronRun, Deploy, EnvVar
 
 from conftest import FakeDocker, make_fake_cloner
 
@@ -937,69 +937,112 @@ def test_old_database_gets_the_cron_alert_mark(env):
         assert s.get(CronJob, jid).alerted is False
 
 
-def _local_persist_deploy(env, tmp_path, name, pin="node1", manifest="", pinned=True):
+def _local_app(env, name, pin="node1"):
     with env["db"].session() as s:
         app = App(name=name, repo_url="https://github.com/o/r", branch="main",
-                  owner_login="tester", subdomain_token=name)
+                  owner_login="tester", subdomain_token=f"tok{name}")
         s.add(app)
         s.flush()
-        if pinned:
+        if pin is not None:
             s.add(AppPin(app_id=app.id, node=pin))
-        dep = Deploy(app_id=app.id, ref="main", status="pending")
+        s.commit()
+        return app.id
+
+
+def _local_deploy(env, nfs, app_id, dirs="persist_local: [data]\n", **settings):
+    """Deploys; returns the status, the log and the stack (None if nothing was deployed)."""
+    with env["db"].session() as s:
+        name = s.get(App, app_id).name
+        dep = Deploy(app_id=app_id, ref="main", status="pending")
         s.add(dep)
         s.commit()
-        app_id, deploy_id = app.id, dep.id
-    deployer = Deployer(settings=replace(env["settings"], nfs_base=str(tmp_path), nfs_server="nas"),
-                        docker=env["docker"], crypto=env["crypto"],
-                        cloner=make_fake_cloner(f"name: {name}\nruntime: python\n"
-                                                "start: uvicorn app:app\nport: 8000\n"
-                                                "persist: [uploads]\npersist_local: [data]\n" + manifest),
-                        redis_admin=env["redis_admin"])
-    deployer.run_deploy(env["db"], deploy_id)
+        deploy_id = dep.id
+    before = len(env["docker"].deployed)
+    Deployer(settings=replace(env["settings"], nfs_base=str(nfs), nfs_server="nas", **settings),
+             docker=env["docker"], crypto=env["crypto"],
+             cloner=make_fake_cloner(f"name: {name}\nruntime: python\nstart: run\nport: 8000\n{dirs}"),
+             redis_admin=env["redis_admin"]).run_deploy(env["db"], deploy_id)
+    new = env["docker"].deployed[before:]
     with env["db"].session() as s:
         d = s.get(Deploy, deploy_id)
-        pin = s.get(AppPin, app_id)
-        return d.status, d.log, pin.node if pin else None, \
-            [st for n, st in env["docker"].deployed if n == f"koyra-{name}"]
+        return d.status, d.log, new[-1][1] if new else None
+
+
+def _set_pin(env, app_id, node):
+    with env["db"].session() as s:
+        s.query(AppPin).filter_by(app_id=app_id).delete()
+        if node is not None:
+            s.add(AppPin(app_id=app_id, node=node))
+        s.commit()
 
 
 def test_persist_local_is_a_plain_volume_on_the_pinned_node(env, tmp_path):
-    status, log, _, stacks = _local_persist_deploy(
-        env, tmp_path, "lp1", manifest="workers:\n  - {name: w, start: python w.py}\n")
+    status, log, stack = _local_deploy(env, tmp_path, _local_app(env, "lp1"), (
+        "persist: [uploads]\npersist_local: [data]\nworkers:\n  - {name: w, start: python w.py}\n"))
     assert status == "live", log
-    assert len(stacks) == 1
-    vols = stacks[0]["volumes"]
-    assert vols["koyra-lp1-data-local"] == {"driver": "local"}             # no NFS options
-    assert vols["koyra-lp1-uploads"]["driver_opts"]["type"] == "nfs"
-    for service in stacks[0]["services"].values():                         # web and worker
-        assert "koyra-lp1-data-local:/app/data" in service["volumes"]
+    # Named after the app's token: a later app called lp1 must not open it.
+    assert stack["volumes"]["koyra-local-toklp1-data"] == {"driver": "local"}
+    assert stack["volumes"]["koyra-lp1-uploads"]["driver_opts"]["type"] == "nfs"
+    assert len(stack["services"]) == 2
+    for service in stack["services"].values():
+        assert "koyra-local-toklp1-data:/app/data" in service["volumes"]
         assert service["deploy"]["placement"]["constraints"] == ["node.hostname == node1"]
 
 
-def test_persist_local_ties_a_new_app_to_its_node_at_once(env, tmp_path, monkeypatch):
-    # Not running yet when the deploy starts, so the node is learned afterwards.
-    nodes = iter(["", "node1"])
-    monkeypatch.setattr(Deployer, "_service_node", lambda self, name: next(nodes, "node1"))
-    status, log, node, stacks = _local_persist_deploy(env, tmp_path, "lp2", pin="")
-    assert (status, node) == ("live", "node1"), log
-    assert len(stacks) == 2
-    assert "placement" not in stacks[0]["services"]["lp2"]["deploy"]
-    assert stacks[1]["services"]["lp2"]["deploy"]["placement"]["constraints"] == \
-        ["node.hostname == node1"]
+def test_persist_local_needs_a_known_node(env, tmp_path, monkeypatch):
+    status, log, stack = _local_deploy(env, tmp_path, _local_app(env, "lp2", pin=None))
+    assert (status, stack) == ("failed", None) and "Pin to node" in log
+    monkeypatch.setattr(Deployer, "_service_node", lambda self, name: "")   # new, or docker is down
+    status, log, stack = _local_deploy(env, tmp_path, _local_app(env, "lp3", pin=""))
+    assert (status, stack) == ("failed", None) and "has none yet" in log
 
 
-def test_persist_local_refuses_to_lose_data(env, tmp_path):
-    status, log, _, stacks = _local_persist_deploy(env, tmp_path, "lp3", pinned=False)
-    assert status == "failed" and "Pin to node" in log and stacks == []
+def test_persist_local_stays_with_its_data(env, tmp_path, monkeypatch):
+    app_id = _local_app(env, "lp4")
+    assert _local_deploy(env, tmp_path, app_id)[0] == "live"
+    # Unpinned on an instance that puts every app on another node.
+    _set_pin(env, app_id, None)
+    status, log, stack = _local_deploy(env, tmp_path, app_id, app_node="node2")
+    assert (status, stack) == ("failed", None) and "on the disk of node node1" in log
+    # Pinned again while docker cannot say where it runs: back to node1, never elsewhere.
+    _set_pin(env, app_id, "")
+    monkeypatch.setattr(Deployer, "_service_node", lambda self, name: "")
+    status, log, stack = _local_deploy(env, tmp_path, app_id)
+    assert status == "live", log
+    assert stack["services"]["lp4"]["deploy"]["placement"]["constraints"] == ["node.hostname == node1"]
 
-    (tmp_path / "lp4" / "data").mkdir(parents=True)
-    (tmp_path / "lp4" / "data" / "app.db").write_text("x")
-    status, log, _, stacks = _local_persist_deploy(env, tmp_path, "lp4")
-    assert status == "failed" and "would start empty" in log and stacks == []
+
+def test_moving_data_to_the_node_and_back_never_starts_empty(env, tmp_path):
+    app_id, nfs = _local_app(env, "lp5"), tmp_path / "lp5"
+    (nfs / "data").mkdir(parents=True)
+    (nfs / "data" / "app.db").write_text("x")
+    status, log, stack = _local_deploy(env, tmp_path, app_id)
+    assert (status, stack) == ("failed", None) and "would start empty" in log
+    assert f"device=:{nfs}/data" in log and "src=koyra-lp5_koyra-local-toklp5-data,dst=/to" in log
+    (nfs / "data").rename(nfs / "data.old")
+    assert _local_deploy(env, tmp_path, app_id)[0] == "live"
+
+    # A rollback to the manifest from before the move.
+    status, log, stack = _local_deploy(env, tmp_path, app_id, "persist: [data]\n")
+    assert (status, stack) == ("failed", None) and "on the disk of node node1" in log
+    (nfs / "data" / "app.db").write_text("x")                                # copied back
+    assert _local_deploy(env, tmp_path, app_id, "persist: [data]\n")[0] == "live"
+    with env["db"].session() as s:
+        assert s.get(AppLocalData, app_id) is None                           # free to move again
 
 
-@pytest.mark.parametrize("line", ["persist_local: [/data]", "persist_local: [../x]",
-                                  "persist: [data]\npersist_local: [data]"])
+def test_deleting_an_app_forgets_where_its_data_was(client, env):
+    app_id = _local_app(env, "lp6")
+    with env["db"].session() as s:   # ids can be given out again
+        s.add(AppLocalData(app_id=app_id, node="node1", dirs='["data"]'))
+        s.commit()
+    assert client.delete(f"/api/apps/{app_id}").status_code == 204
+    with env["db"].session() as s:
+        assert s.get(AppLocalData, app_id) is None
+
+
+@pytest.mark.parametrize("line", ["persist_local: [/data]", "persist_local: [..]", "persist_local: [a/b]",
+                                  "persist_local: [a, a]", "persist: [data]\npersist_local: [data]"])
 def test_persist_local_refuses_bad_directories(line):
     with pytest.raises(ValueError, match="persist_local"):
         parse_manifest(f"name: x\nstart: run\n{line}\n")

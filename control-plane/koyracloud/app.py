@@ -29,7 +29,7 @@ from koyracloud.deployer import (ACTIVE_STATUSES, LIVE_IMAGE, Deployer, _aware, 
                                  is_in_flight, snapshot_active_deploys)
 from koyracloud.docker_ctl import (LOG_CUT_NOTICE, CLIDockerControl, DockerControl,
                                    DockerUnavailable)
-from koyracloud.models import (AllowedUser, ApiToken, ApiTokenEvent, App, AppAnalytics, AppMember,
+from koyracloud.models import (AllowedUser, ApiToken, ApiTokenEvent, App, AppAnalytics, AppLocalData, AppMember,
                                 AppNotify, AppPin, AppRedis, CronJob, CronRun, Deploy,
                                 Domain, DomainCert, EnvVar, Hit, Secret, User,
                                 Waitlist)
@@ -647,7 +647,7 @@ def create_app(
             logging.warning("sign-in refused: %s is not on the allowlist", login)
             raise HTTPException(status_code=403, detail=f"{login} is not allowed")
         with db.session() as s:
-            u = s.query(User).filter_by(github_login=login).first()
+            u = github.find_user(s, login)
             if u is None:
                 u = User(github_login=login)
                 s.add(u)
@@ -1120,6 +1120,7 @@ def create_app(
             # no cron jobs/runs or Redis credential are orphaned.
             for j in s.query(CronJob).filter_by(app_id=app_id).all():
                 s.delete(j)   # cascades its CronRun history
+            s.query(AppLocalData).filter_by(app_id=app_id).delete()
             ar = s.get(AppRedis, app_id)
             redis_user = ar.username if ar else ""
             if ar:
@@ -1369,8 +1370,8 @@ def create_app(
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login, manage=True)
             # Their own spelling, once they have signed in.
-            target = (s.query(User.github_login).filter(func.lower(User.github_login) == target)
-                      .limit(1).scalar() or target)
+            user = github.find_user(s, target)
+            target = user.github_login if user else target
             old = obj.owner_login
             obj.owner_login = target
             if obj.notify:

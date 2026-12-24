@@ -321,6 +321,17 @@ class AppPin(Base):
     node: Mapped[str] = mapped_column(String(255), default="")
 
 
+class AppLocalData(Base):
+    """Where an app's ``persist_local`` directories are. Written before the first
+    deploy that uses them, and checked by every later one: the pin can be turned
+    off, or an older manifest rolled back, and the app would start empty (#109)."""
+    __tablename__ = "app_local_data"
+
+    app_id: Mapped[int] = mapped_column(ForeignKey("apps.id"), primary_key=True)
+    node: Mapped[str] = mapped_column(String(255))
+    dirs: Mapped[str] = mapped_column(Text)   # JSON list
+
+
 class ApiToken(Base):
     """A service token for the control-plane API (``Authorization: Bearer``).
     Only the sha256 of the token is stored; the token itself is shown once, at

@@ -146,21 +146,23 @@ the NFS:
 ### Move an app's data to its node
 
 `persist_local:` keeps a directory on the disk of the node the app is pinned to. koyracloud does not
-back that disk up, so plan a copy of your own. The app is down during the move.
+back that disk up, so plan a copy of your own.
 
 1. In the app's **Settings**, turn on **Pin to node** and deploy once. The page then shows the node.
-2. Stop the app: `docker service scale koyra-<app>_<app>=0`, and the same for each worker.
-3. On that node, copy the files (here for `data`):
+2. In `.paas/app.yaml`, move the directory from `persist:` to `persist_local:` and push. koyracloud
+   refuses this deploy, because the files are still on the NFS, and its log prints the command that
+   copies them. The app keeps running as before.
+3. Stop the app: `docker service scale koyra-<app>_<app>=0`, and the same for each worker.
+4. Run the printed command on the node. It copies nothing if the target already has files.
+5. Rename the old folder on the NFS, for example `data` to `data.old`. It is your backup.
+6. Deploy again. This also starts the app.
 
-   ```bash
-   docker run --rm -v koyra-<app>_koyra-<app>-data:/from:ro \
-     -v koyra-<app>_koyra-<app>-data-local:/to alpine cp -a /from/. /to/
-   ```
+koyracloud remembers the node. A later deploy that would start the app without these files, on another
+node or from an older commit with `persist:`, is refused, and the log says what to do. To change the
+node, move the directory back to `persist:` first.
 
-   Without an NFS server, use `<KOYRA_NFS_BASE>/<app>/data:/from:ro` as the first `-v`.
-4. Rename the old folder, so it stays as a backup: `mv <KOYRA_NFS_BASE>/<app>/data{,.old}`. A deploy is
-   refused while the old folder still has files.
-5. In `.paas/app.yaml`, move `data` from `persist:` to `persist_local:` and deploy.
+Deleting an app leaves its volume (`koyra-<app>_koyra-local-…`) on the node. Remove it there with
+`docker volume rm` when you no longer need the data.
 
 ## Still stuck?
 

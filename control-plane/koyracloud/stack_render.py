@@ -37,6 +37,13 @@ def worker_service_name(app_name: str, worker_name: str) -> str:
     return f"{app_name}-{worker_name}"
 
 
+def local_volume(key: str, directory: str) -> str:
+    """The volume of a persist_local directory. ``key`` is the app's own token, not
+    its name: docker keeps the volume when an app is deleted, and the next app with
+    that name must not open it."""
+    return f"koyra-local-{key}-{directory}"
+
+
 def render_stack(
     manifest: Manifest,
     *,
@@ -49,6 +56,7 @@ def render_stack(
     analytics_site: str = "",
     redis_url: str = "",
     pin_node: str = "",
+    volume_key: str = "",
 ) -> dict:
     # ``image`` is the per-app image already built + pushed to the internal
     # registry; the container serves the app from it (no NFS workspace).
@@ -148,12 +156,10 @@ def render_stack(
             }
         else:
             service_volumes.append(f"{device}:/app/{d}")
-    # On the pinned node's own disk. The name differs from the NFS volume's: docker
-    # keeps an existing volume of the same name, options and all.
+    # On the pinned node's own disk.
     for d in manifest.persist_local:
-        vol = f"koyra-{app_name}-{d}-local".replace("/", "-")
-        service_volumes.append(f"{vol}:/app/{d}")
-        named_volumes[vol] = {"driver": "local"}
+        service_volumes.append(f"{local_volume(volume_key, d)}:/app/{d}")
+        named_volumes[local_volume(volume_key, d)] = {"driver": "local"}
 
     # Per-app pin (this app is stateful, keep it on its recorded node) takes
     # precedence over the operator-wide app_node pin. A pin wins over the
