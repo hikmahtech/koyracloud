@@ -1,6 +1,8 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { listApps, getAppsStatus } from "../api";
+import { LoadError } from "../components/Errors.jsx";
+import Time from "../components/Time.jsx";
 
 const STATUS = {
   live: ["var(--color-acid)", "live"],
@@ -11,16 +13,6 @@ const STATUS = {
   rolled_back: ["#b69cff", "rolled back"],
   superseded: ["#5a6070", "superseded"],
 };
-
-// ponytail: 5-line relative time, inlined rather than a shared util for 2 callers.
-function timeAgo(iso) {
-  if (!iso) return null;
-  const s = Math.floor((Date.now() - new Date(iso)) / 1000);
-  if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
-}
 
 export function StatusBadge({ status }) {
   const [color, label] = STATUS[status] || ["#5a6070", status || "never deployed"];
@@ -46,7 +38,8 @@ export function RunningDot({ st }) {
 }
 
 export default function AppsList() {
-  const { data: apps = [], isLoading } = useQuery({ queryKey: ["apps"], queryFn: listApps });
+  const appsQ = useQuery({ queryKey: ["apps"], queryFn: listApps });
+  const { data: apps = [], isLoading } = appsQ;
   const { data: status = {} } = useQuery({
     queryKey: ["apps-status"], queryFn: getAppsStatus, refetchInterval: 30000,
   });
@@ -55,7 +48,7 @@ export default function AppsList() {
 
   return (
     <div>
-      <div className="flex items-end justify-between mb-7">
+      <div className="flex items-end justify-between gap-3 mb-7">
         <div>
           <div className="eyebrow">Dashboard</div>
           <h1 className="font-display text-3xl mt-2">Apps</h1>
@@ -63,7 +56,8 @@ export default function AppsList() {
         <Link to="/apps/new" className="btn btn-ghost">+ New App</Link>
       </div>
 
-      {apps.length === 0 ? (
+      {appsQ.isError && <div className="mb-3"><LoadError query={appsQ} what="your apps" /></div>}
+      {!appsQ.data ? null : apps.length === 0 ? (
         <div className="card p-16 text-center">
           <p className="text-[var(--color-muted)] mb-5">No apps yet. Connect a repo with a <span className="mono text-acid">.paas/app.yaml</span>.</p>
           <Link to="/apps/new" className="btn btn-primary">Connect your first repo →</Link>
@@ -72,9 +66,9 @@ export default function AppsList() {
         <div className="grid gap-3">
           {apps.map((app) => (
             <Link key={app.id} to={`/apps/${app.id}`}
-                  className="card p-5 flex items-center justify-between hover:border-[var(--color-line-strong)] transition no-underline text-[var(--color-fg)]">
+                  className="card p-5 min-w-0 flex items-center justify-between flex-wrap gap-x-5 gap-y-2 hover:border-[var(--color-line-strong)] transition no-underline text-[var(--color-fg)]">
               <div className="min-w-0">
-                <div className="font-display text-lg">{app.name}</div>
+                <div className="font-display text-lg break-words">{app.name}</div>
                 {app.primary_host ? (
                   <div className="mono text-xs text-[var(--color-muted)] mt-1 truncate">{app.primary_host}</div>
                 ) : (
@@ -83,9 +77,8 @@ export default function AppsList() {
               </div>
               <div className="flex items-center gap-5 shrink-0">
                 {app.last_deployed_at && (
-                  <span className="mono text-xs text-[var(--color-muted)] hidden sm:inline"
-                        title={new Date(app.last_deployed_at).toLocaleString()}>
-                    deployed {timeAgo(app.last_deployed_at)}
+                  <span className="mono text-xs text-[var(--color-muted)] hidden sm:inline">
+                    deployed <Time value={app.last_deployed_at} ago />
                   </span>
                 )}
                 <span className="mono text-xs text-[var(--color-muted)] hidden sm:inline">{app.branch}</span>

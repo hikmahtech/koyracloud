@@ -14,16 +14,17 @@ function AppShell({ me, children }) {
   return (
     <div className="grid-bg min-h-screen">
       <header className="border-b border-[var(--color-line)] bg-[var(--color-nav)] backdrop-blur sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 min-h-16 py-2 flex items-center justify-between gap-x-3 gap-y-2 flex-wrap">
           <Link to="/" className="text-[var(--color-fg)] no-underline"><Logo /></Link>
-          <div className="flex items-center gap-6 text-sm">
+          <div className="flex items-center gap-3 sm:gap-6 text-sm whitespace-nowrap">
             <Link to="/docs" className="text-[var(--color-muted)] hover:text-[var(--color-fg)] no-underline">Docs</Link>
             {me.is_admin && (
               <Link to="/team" className="text-[var(--color-muted)] hover:text-[var(--color-fg)] no-underline">Team</Link>
             )}
             <ThemeToggle />
-            <Link to="/apps/new" className="btn btn-primary">New App</Link>
-            <div className="flex items-center gap-2 mono text-xs text-[var(--color-muted)]">
+            {/* A phone header has no room for these two; the Apps page has its own New App button. */}
+            <span className="hidden sm:inline"><Link to="/apps/new" className="btn btn-primary">New App</Link></span>
+            <div className="hidden sm:flex items-center gap-2 mono text-xs text-[var(--color-muted)]">
               <span className="dot" style={{ background: "var(--color-acid)" }} />@{me.login}
             </div>
             <button onClick={async () => { await logout(); nav(0); }}
@@ -33,7 +34,7 @@ function AppShell({ me, children }) {
           </div>
         </div>
       </header>
-      <main className="max-w-6xl mx-auto px-6 py-10">{children}</main>
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10">{children}</main>
     </div>
   );
 }
@@ -67,6 +68,11 @@ export default function Dashboard() {
         <Route path="/apps/new" element={<NewApp />} />
         <Route path="/apps/:id" element={<AppDetail />} />
         <Route path="/team" element={<Team />} />
+        <Route path="*" element={
+          <p className="text-sm text-[var(--color-muted)]">
+            Nothing lives at this address. <Link to="/" className="text-acid">Back to your apps</Link>
+          </p>
+        } />
       </Routes>
     </AppShell>
   );

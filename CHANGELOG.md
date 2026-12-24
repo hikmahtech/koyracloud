@@ -15,6 +15,9 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Changed
 
+- **Dashboard** — removing a domain, deleting a secret, revoking a token, removing a member and
+  redeploying an old commit now ask first. Each deploy in the history has a "log" link to its stored
+  log. The open tab is in the URL (`?tab=env`) (#171).
 - **Site and blog are easier to find and read** — titles match what people search for, the home page
   shows its FAQ, and every post links to related ones. Wrong examples and claims in the older posts
   are fixed: all manifests in them now parse (#172).
@@ -30,6 +33,20 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **Times are in your local time** — the API now sends every time as UTC with a zone
+  (`2026-12-24T10:15:00Z`). It used to send no zone, so the dashboard was off by the viewer's UTC
+  offset. Hover shows the zone and UTC. Cron schedules stay in UTC and show the next run in local
+  time (`next_run_at` in `GET /api/apps/{id}/background`) (#170).
+- **Dashboard on a phone** — pages no longer overflow sideways, and the landing page hero is no
+  longer cut off. A rejected form field, such as an app name with capitals, shows the error; it used
+  to blank the page (#171).
+- **The dashboard no longer hides failed requests** — every save, delete and list on the app page
+  shows the API's error. The env editor opens only after its variables have loaded: a failed read
+  used to show an empty editor, and Save then deleted every variable (#92). A failed refresh keeps
+  what is on screen, unsaved edits included.
+- **Log panes tell the truth** — an empty log shows "(no output)", not "loading…". The live deploy
+  log reconnects after a dropped connection and says so, and the stream sends a keepalive during
+  quiet build steps (#103).
 - **Restarts no longer push out older backups** — koyracloud made a backup at every start and kept
   only the newest 14, so a day of deploys could erase a week of history. It now waits until the next
   one is due.

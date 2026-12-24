@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, PlainSerializer, field_validator
 
 _SAFE_REF = re.compile(r"^[A-Za-z0-9._/-]+$")
 # Loose email shape — enough to reject garbage without pulling in email-validator.
@@ -13,6 +13,22 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # App name becomes a DNS label, a Traefik router/service name, and an NFS path
 # segment — keep it strictly lowercase-alnum + hyphen, no dots/slashes/underscores.
 _DNS_LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")
+
+
+def utc_iso(v: dt.datetime | None) -> str | None:
+    """The one way a time leaves the API: ISO 8601 in UTC, zone included
+    (``2026-12-24T10:15:00Z``). SQLite returns datetimes without a zone (they
+    were stored as UTC), and JavaScript reads a zoneless string as the viewer's
+    local time, so every time in the dashboard was off by their UTC offset
+    (#170). Every time field in a response goes through here."""
+    if v is None:
+        return None
+    v = v.replace(tzinfo=dt.timezone.utc) if v.tzinfo is None else v.astimezone(dt.timezone.utc)
+    return v.isoformat().replace("+00:00", "Z")
+
+
+# For response models: a datetime that serialises through ``utc_iso``.
+UTCDatetime = Annotated[dt.datetime, PlainSerializer(utc_iso, return_type=str)]
 
 
 def _check_name(v: str) -> str:
@@ -51,8 +67,8 @@ class DeployOut(BaseModel):
     status: str
     ref: str
     commit: str
-    created_at: dt.datetime
-    finished_at: dt.datetime | None
+    created_at: UTCDatetime
+    finished_at: UTCDatetime | None
 
     model_config = {"from_attributes": True}
 
@@ -63,11 +79,11 @@ class AppOut(BaseModel):
     repo_url: str
     branch: str
     auto_deploy: bool
-    webhook_seen_at: dt.datetime | None = None
-    webhook_rejected_at: dt.datetime | None = None
-    created_at: dt.datetime
+    webhook_seen_at: UTCDatetime | None = None
+    webhook_rejected_at: UTCDatetime | None = None
+    created_at: UTCDatetime
     latest_status: str | None = None
-    last_deployed_at: dt.datetime | None = None
+    last_deployed_at: UTCDatetime | None = None
     primary_host: str | None = None
     pinned: bool = False
     pinned_node: str | None = None  # recorded node once learned (null until then)

@@ -33,7 +33,7 @@ from koyracloud.models import (AllowedUser, ApiToken, App, AppAnalytics, AppMemb
 from koyracloud.schemas import (AllowedUserIn, ApiTokenIn, AppCreate, AppOut, AppUpdate,
                                 DeployOut, DeployTrigger, DnsRecord, DomainIn,
                                 DomainOut, EnvVarIn, RollbackRequest, SecretIn,
-                                WaitlistIn)
+                                WaitlistIn, utc_iso)
 from koyracloud.stack_render import auto_subdomain, worker_service_name
 
 import re as _re
@@ -41,6 +41,7 @@ import re as _re
 WEB_DIST = Path(os.environ.get(
     "KOYRA_WEB_DIST", str(Path(__file__).resolve().parents[2] / "web" / "dist")))
 TERMINAL = {"live", "failed", "rolled_back", "superseded"}
+SSE_KEEPALIVE_SECONDS = 15.0   # idle time before the deploy log stream sends a comment
 # A label nobody creates, so ``<probe>.<zone>`` resolves through the zone's
 # wildcard record: the edge IPs every proxied host in that zone shares.
 _WILDCARD_PROBE = "koyra-wildcard-probe"
@@ -555,11 +556,9 @@ def create_app(
 
     # ----- service tokens (admin-managed; the token is shown once) ---------
     def _token_out(t: ApiToken) -> dict:
-        def iso(v):
-            return v.isoformat() if v else None
         return {"id": t.id, "name": t.name, "created_by": t.created_by,
-                "created_at": iso(t.created_at), "last_used_at": iso(t.last_used_at),
-                "revoked_at": iso(t.revoked_at)}
+                "created_at": utc_iso(t.created_at), "last_used_at": utc_iso(t.last_used_at),
+                "revoked_at": utc_iso(t.revoked_at)}
 
     @app.get("/api/tokens")
     def list_tokens(login: str = HumanAdminAuth):
@@ -628,7 +627,7 @@ def create_app(
             rows = s.query(Waitlist).order_by(Waitlist.id.desc()).all()
         return {"count": len(rows),
                 "signups": [{"email": w.email, "site_count": w.site_count,
-                             "created_at": w.created_at.isoformat()} for w in rows]}
+                             "created_at": utc_iso(w.created_at)} for w in rows]}
 
     # ----- apps -----------------------------------------------------------
     def _app_out(obj: App) -> AppOut:
@@ -908,7 +907,8 @@ def create_app(
             for item in body:
                 s.add(EnvVar(app_id=obj.id, key=item.key, value=item.value))
             s.commit()
-            return [EnvVarIn(key=e.key, value=e.value) for e in obj.env_vars]
+            # Not obj.env_vars: that is still the list cleared above.
+            return body
 
     # ----- secrets (values never returned) --------------------------------
     @app.get("/api/apps/{app_id}/secrets", response_model=list[str])
@@ -1165,7 +1165,8 @@ def create_app(
                 cron.append({
                     "id": j.id, "name": j.name, "schedule": j.schedule,
                     "command": j.command, "enabled": j.enabled,
-                    "last_run_at": j.last_run_at.isoformat() if j.last_run_at else None,
+                    "last_run_at": utc_iso(j.last_run_at),
+                    "next_run_at": utc_iso(scheduler.next_run(j)),
                     "last_status": last.status if last else None,
                 })
         return {"redis": {"enabled": redis_on, "prefix": name},
@@ -1187,8 +1188,8 @@ def create_app(
                     .order_by(CronRun.id.desc()).limit(min(max(limit, 1), 100)).all())
             return [{
                 "id": r.id, "status": r.status, "exit_code": r.exit_code,
-                "started_at": r.started_at.isoformat() if r.started_at else None,
-                "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+                "started_at": utc_iso(r.started_at),
+                "finished_at": utc_iso(r.finished_at),
             } for r in runs]
 
     @app.get("/api/apps/{app_id}/cron/{job_id}/runs/{run_id}/log")
@@ -1245,6 +1246,7 @@ def create_app(
 
         def gen():
             sent = 0
+            last = time.monotonic()
             while True:
                 with db.session() as s:
                     d = s.get(Deploy, deploy_id)
@@ -1255,9 +1257,15 @@ def create_app(
                     for line in log[sent:].splitlines():
                         yield f"data: {line}\n\n"
                     sent = len(log)
+                    last = time.monotonic()
                 if status in TERMINAL:
                     yield f"event: done\ndata: {status}\n\n"
                     return
+                # A quiet step (pip install, the converge wait) sends nothing,
+                # and a proxy drops an idle stream. An SSE comment keeps it open.
+                if time.monotonic() - last >= SSE_KEEPALIVE_SECONDS:
+                    yield ": keepalive\n\n"
+                    last = time.monotonic()
                 time.sleep(0.5)
         return StreamingResponse(gen(), media_type="text/event-stream")
 

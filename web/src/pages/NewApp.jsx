@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createApp, listGithubRepos } from "../api";
+import { MutError } from "../components/Errors.jsx";
 
 export default function NewApp() {
   const nav = useNavigate();
@@ -42,7 +43,9 @@ export default function NewApp() {
 
       <form onSubmit={(e) => { e.preventDefault(); mut.mutate(); }} className="card p-6 space-y-5">
         <Field label="Name" hint="lowercase, used for the subdomain & stack">
-          <input required aria-label="Name" value={form.name} onChange={set("name")} placeholder="lens-inventory" className="input mono" />
+          <input required aria-label="Name" value={form.name} onChange={set("name")} placeholder="lens-inventory" className="input mono"
+                 pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                 title="1 to 40 lowercase letters, digits or hyphens; no hyphen at either end" />
         </Field>
         {gh?.enabled && (
           <Field label="GitHub repository" hint={gh.connected ? "read-only via the GitHub App" : ""}>
@@ -82,9 +85,7 @@ export default function NewApp() {
             app’s Settings tab after create.
           </p>
         )}
-        {mut.isError && (
-          <p className="text-[var(--color-danger)] text-sm">{mut.error?.response?.data?.detail || "Failed to create app"}</p>
-        )}
+        <MutError mut={mut} fallback="App was not created" className="text-sm" />
         <button disabled={mut.isPending} className="btn btn-primary w-full justify-center">
           {mut.isPending ? "Creating…" : "Create app"}
         </button>

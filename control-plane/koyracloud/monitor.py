@@ -14,6 +14,7 @@ import httpx
 
 from koyracloud.db import Database
 from koyracloud.models import App, UptimeSample, UptimeState
+from koyracloud.schemas import utc_iso
 
 # prober(url) -> ok: a server responded (any status < 500) within the timeout.
 Prober = Callable[[str], bool]
@@ -94,8 +95,8 @@ def uptime_summary(db: Database, app_id: int, now: dt.datetime | None = None) ->
         pct = round(100.0 * okc / total, 2) if total else None
         return {
             "up": st.up if st else None,
-            "since": st.up_since.isoformat() if st and st.up_since else None,
-            "last_checked": st.last_checked.isoformat() if st and st.last_checked else None,
+            "since": utc_iso(st.up_since) if st else None,
+            "last_checked": utc_iso(st.last_checked) if st else None,
             "uptime_24h": pct,
             "samples_24h": total,
         }
