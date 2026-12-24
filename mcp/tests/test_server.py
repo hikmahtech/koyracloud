@@ -346,11 +346,14 @@ def test_any_part_of_a_private_key_is_hidden(prefix, kind, part):
     assert out.count("\n") == len(lines) + 1
 
 
-@pytest.mark.parametrize("marker", ["-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", KEY_LINE])
+@pytest.mark.parametrize("marker", [
+    "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", KEY_LINE, "cookie:", "authorization=",
+    "bearer", "password=", '"token":', "--build-arg ", "--password", "ENV DB_PASSWORD", '"key": [', "key='",
+    "postgres://a:", "/api/v1/customers/12345/orders/67890/items"])
 def test_a_visitor_cannot_hide_other_lines(marker):
-    log = ["ERROR db down"] * 90
+    log = ["ERROR caused by ConnectionError2x"] * 90
     lines, _ = srv.safe_lines("\n".join([*log, f'GET / 200 "{marker}"', f"GET / {marker}", *log]))
-    assert lines.count("ERROR db down") == 180
+    assert lines.count(log[0]) == 180
 
 
 def test_the_rest_of_a_json_line_stays():
@@ -394,7 +397,10 @@ def test_a_mail_address_keeps_its_domain():
     "commit 0f3c9a1b2d4e5f60718293a4b5c6d7e8f9012345",
     "image reg.example.com/koyra/shop@sha256:" + "0123456789abcdef" * 4,
     "id 123e4567-e89b-12d3-a456-426614174000", "GET /static/app.js 200 12ms",
-    "2026-12-24T10:15:00.123456789Z listening on 0.0.0.0:8000", "author: Bob", "3 tests passed: ok", "bypassed=3",
+    "2026-12-24T10:15:00.123456789Z listening on 0.0.0.0:8000", "author: Bob", "3 tests passed: ok", "KeyError: 'DATABASE_URL'",
+    "jwt.InvalidTokenError: expired", "keyword: shoes", "monkey: x",
+    "GET /api/v1/customers/12345/orders/67890/items HTTP/1.1 500",
+    "Cannot find module /app/dist/server/routes/v2/billing/invoices/createInvoice", "bypassed=3",
     "COPY --from=build /app/dist /usr/share/nginx/html", "ENV NODE_VERSION 22", "http://db:5432/x ready",
     "Successfully installed fastapi-0.115.0 uvicorn-0.34.0", "https://example.com/a/b?page=2"])
 def test_ordinary_text_is_not_masked(text):
