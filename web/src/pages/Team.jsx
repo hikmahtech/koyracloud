@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   listAllowedUsers, addAllowedUser, removeAllowedUser,
-  listApiTokens, createApiToken, revokeApiToken,
+  listApiTokens, createApiToken, revokeApiToken, listApps, listTokenEvents,
 } from "../api";
 import Time from "../components/Time.jsx";
 import { MutError, LoadError } from "../components/Errors.jsx";
@@ -88,18 +88,29 @@ export default function Team() {
   );
 }
 
-// Service tokens for scripts (Authorization: Bearer <token>). A token acts as
-// the admin who made it; the server shows its value once, at creation.
-function ApiTokens() {
+// Service tokens for scripts (Authorization: Bearer <token>). An admin token acts
+// as the admin who made it; a read token can only look at apps and their logs.
+// The server shows a token's value once, at creation.
+const NEW_TOKEN = { name: "", scope: "", days: "30", limited: false, appIds: [] };
+
+export function ApiTokens() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["api-tokens"], queryFn: listApiTokens });
   const tokens = q.data || [];
-  const [name, setName] = useState("");
+  const appsQ = useQuery({ queryKey: ["apps"], queryFn: listApps });
+  const [form, setForm] = useState(NEW_TOKEN);
+  const set = (patch) => setForm((f) => ({ ...f, ...patch }));
+  const read = form.scope === "read";
+  const limited = read && form.limited;
   const [created, setCreated] = useState(null);
   const inval = () => qc.invalidateQueries({ queryKey: ["api-tokens"] });
   const addMut = useMutation({
-    mutationFn: () => createApiToken(name),
-    onSuccess: (t) => { setName(""); setCreated(t); inval(); },
+    mutationFn: () => createApiToken({
+      name: form.name, scope: form.scope,
+      expires_in_days: form.days ? Number(form.days) : null,
+      app_ids: limited ? form.appIds : null,
+    }),
+    onSuccess: (t) => { setForm(NEW_TOKEN); setCreated(t); inval(); },
   });
   const revokeMut = useMutation({ mutationFn: (id) => revokeApiToken(id), onSuccess: inval });
 
@@ -120,8 +131,17 @@ function ApiTokens() {
       <div className="card divide-y divide-[var(--color-line)]">
         {tokens.map((t) => (
           <div key={t.id} className="flex items-center justify-between flex-wrap gap-x-3 gap-y-1 px-4 py-3">
-            <span className={`mono text-sm ${t.revoked_at ? "line-through text-[var(--color-muted)]" : ""}`}>{t.name}</span>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className={`mono text-sm ${t.revoked_at ? "line-through text-[var(--color-muted)]" : ""}`}>{t.name}</span>
+              <span className="mono text-[10px] text-acid border border-[var(--color-line)] rounded px-1.5 py-0.5">{(t.scope || "no scope").toUpperCase()}</span>
+              {t.app_ids && <span className="mono text-xs text-[var(--color-muted)]">{t.app_ids.length} app{t.app_ids.length === 1 ? "" : "s"} only</span>}
+            </div>
+            <div className="flex items-center gap-3 flex-wrap">
+              {t.expires_at && !t.revoked_at && (
+                <span className="mono text-xs text-[var(--color-muted)]">
+                  {new Date(t.expires_at) <= new Date() ? "expired" : "expires"} <Time value={t.expires_at} />
+                </span>
+              )}
               <span className="mono text-xs text-[var(--color-muted)]">
                 by @{t.created_by} · {t.last_used_at ? <>used <Time value={t.last_used_at} ago /></> : "never used"}
               </span>
@@ -137,14 +157,83 @@ function ApiTokens() {
       {q.isError && <div className="mt-2"><LoadError query={q} what="API tokens" /></div>}
       <MutError mut={revokeMut} fallback="Token was not revoked" className="text-sm mt-2" />
       <p className="mono text-[11px] text-[var(--color-muted)] mt-2">
-        For scripts: send <span className="text-acid">Authorization: Bearer &lt;token&gt;</span>. A token
-        acts as an admin until revoked, or until the admin who made it leaves KOYRA_ALLOWED_LOGINS.
+        For scripts: send <span className="text-acid">Authorization: Bearer &lt;token&gt;</span>. An <span className="text-[var(--color-fg)]">admin</span> token
+        can do everything you can. A <span className="text-[var(--color-fg)]">read</span> token sees apps, deploys and logs; it
+        cannot change anything or read env values. Logs can still hold private text. Every token stops
+        when revoked, or when the admin who made it leaves KOYRA_ALLOWED_LOGINS.
       </p>
-      <form onSubmit={(e) => { e.preventDefault(); addMut.mutate(); }} className="flex gap-2 mt-4">
-        <input aria-label="Token name" value={name} onChange={(e) => setName(e.target.value)} placeholder="token-name" className="input mono" />
-        <button disabled={!name || addMut.isPending} className="btn btn-primary shrink-0">Create token</button>
+      <form onSubmit={(e) => { e.preventDefault(); addMut.mutate(); }} className="space-y-3 mt-4">
+        <div className="flex gap-2 flex-wrap">
+          <input aria-label="Token name" value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="token-name" className="input mono flex-1 min-w-40" />
+          <select aria-label="Token scope" value={form.scope} className="input mono !w-auto"
+                  onChange={(e) => set({ scope: e.target.value, days: e.target.value === "admin" ? "" : "30" })}>
+            <option value="" disabled>scope…</option>
+            <option value="read">read</option>
+            <option value="admin">admin</option>
+          </select>
+          <select aria-label="Token expiry" value={form.days} onChange={(e) => set({ days: e.target.value })} className="input mono !w-auto">
+            {!read && <option value="">no expiry</option>}
+            <option value="7">7 days</option>
+            <option value="30">30 days</option>
+            <option value="90">90 days</option>
+          </select>
+          <button disabled={!form.name || !form.scope || (limited && !form.appIds.length) || addMut.isPending}
+                  className="btn btn-primary shrink-0">Create token</button>
+        </div>
+        {read && (
+          <label className="flex items-center gap-2.5 text-sm cursor-pointer select-none">
+            <input type="checkbox" checked={form.limited} onChange={(e) => set({ limited: e.target.checked })} className="accent-[var(--color-acid)]" />
+            <span className="text-[var(--color-muted)]">Only some apps</span>
+          </label>
+        )}
+        {limited && (
+          <div className="card px-4 py-3 flex flex-wrap gap-x-5 gap-y-2">
+            {(appsQ.data || []).map((a) => (
+              <label key={a.id} className="flex items-center gap-2 mono text-xs cursor-pointer select-none">
+                <input type="checkbox" checked={form.appIds.includes(a.id)} className="accent-[var(--color-acid)]"
+                       onChange={(e) => set({ appIds: e.target.checked ? [...form.appIds, a.id] : form.appIds.filter((x) => x !== a.id) })} />
+                {a.name}
+              </label>
+            ))}
+            {appsQ.isError && <LoadError query={appsQ} what="apps" />}
+            {appsQ.isSuccess && !appsQ.data.length && <span className="mono text-xs text-[var(--color-muted)]">No apps yet.</span>}
+          </div>
+        )}
       </form>
       <MutError mut={addMut} fallback="Token was not created" className="text-sm mt-2" />
+      <TokenEvents />
     </section>
+  );
+}
+
+// Refused calls and writes. A refused call from a read token is a bug or an attack.
+function TokenEvents() {
+  const q = useQuery({ queryKey: ["token-events"], queryFn: listTokenEvents });
+  if (q.isError) return <div className="mt-6"><LoadError query={q} what="token activity" /></div>;
+  if (!q.data) return null;
+  const { refused, last_refused_at, events } = q.data;
+  return (
+    <div className="mt-6">
+      <h3 className="font-display text-base mb-1">Token activity</h3>
+      <p className={`text-sm mb-3 ${refused ? "text-[var(--color-danger)]" : "text-[var(--color-muted)]"}`}>
+        {refused ? <>{refused} refused call{refused === 1 ? "" : "s"}, last <Time value={last_refused_at} ago /></> : "No refused calls."}
+      </p>
+      {events.length > 0 && (
+        <details className="card px-4 py-3">
+          <summary className="text-sm cursor-pointer">Refused calls and writes (newest {events.length})</summary>
+          <div className="divide-y divide-[var(--color-line)] mt-2">
+            {events.map((e) => (
+              <div key={e.id} className="py-2 mono text-xs flex flex-wrap gap-x-3 gap-y-1">
+                <Time value={e.at} seconds className="text-[var(--color-muted)]" />
+                <span>{e.token}</span>
+                <span className="break-all">{e.method} {e.route}</span>
+                <span className={e.reason ? "text-[var(--color-danger)]" : "text-[var(--color-muted)]"}>{e.status}{e.reason && ` ${e.reason}`}</span>
+                <span className="text-[var(--color-muted)]">{e.client_ip}</span>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
   );
 }

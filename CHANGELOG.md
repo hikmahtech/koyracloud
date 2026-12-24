@@ -7,6 +7,13 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Added
 
+- **Read-only API tokens** — a token now has a scope, chosen when it is made. `read` can see apps,
+  deploys and logs, cannot change anything or read env values, expires within 90 days, and can be
+  limited to some apps. New API routes are closed to it by default. Existing tokens stay `admin` and
+  work as before. `POST /api/tokens` now requires `scope` (#135).
+- **API token limits and audit** — `read` tokens get 120 calls a minute, 20 log reads a minute and
+  200 a day; `admin` tokens get 600 calls a minute. Each token call is logged by token name, and the
+  Team page shows refused calls and writes (#135).
 - **Web replicas in the manifest** — a top-level `replicas:` (default 1) sets how many copies of
   the web process run. Before, the web service was always rendered with 1, so a count set with
   `docker service scale` lasted only until the next deploy (#112). Each copy runs `predeploy` at
@@ -33,6 +40,11 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **Known values are hidden in logs** — deploy, runtime, worker and cron logs and task errors show
+  `[redacted:NAME]` in place of the app's secrets and the platform's own credentials. Failure emails
+  and webhooks hide plain env values too. Values under 8 characters are not covered (#135).
+- **Repo logins stay out of the server log** — a login that is part of an app's repo URL no longer
+  shows there after a failed clone or a change of URL.
 - **Times are in your local time** — the API now sends every time as UTC with a zone
   (`2026-12-24T10:15:00Z`). It used to send no zone, so the dashboard was off by the viewer's UTC
   offset. Hover shows the zone and UTC. Cron schedules stay in UTC and show the next run in local

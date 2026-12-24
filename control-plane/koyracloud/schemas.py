@@ -5,7 +5,7 @@ import datetime as dt
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, PlainSerializer, field_validator
+from pydantic import BaseModel, Field, PlainSerializer, field_validator, model_validator
 
 _SAFE_REF = re.compile(r"^[A-Za-z0-9._/-]+$")
 # Loose email shape — enough to reject garbage without pulling in email-validator.
@@ -42,6 +42,20 @@ def _check_repo_url(v: str) -> str:
     if v.startswith("-") or not (v.startswith("https://") or v.startswith("git@")):
         raise ValueError("repo_url must be an https:// or git@ URL")
     return v
+
+
+_HTTPS_REPO = re.compile(r"https://(?:[^/?#]*@)?([^/?#@]+)(/[^?#@]*)?(?:[?#][^@]*)?")
+
+
+def strip_url_login(url: str) -> str:
+    """A repo URL without its login: ``https://user:token@host/x`` becomes
+    ``https://host/x``. The query goes too, it can hold a token. A URL too odd
+    to split safely is hidden whole."""
+    if m := _HTTPS_REPO.fullmatch(url):
+        return f"https://{m[1]}{m[2] or ''}"
+    if url.startswith("git@") and url.count("@") == 1:   # ssh: "git" is no secret
+        return url
+    return "(hidden)"
 
 
 def _check_ref(v: str) -> str:
@@ -152,9 +166,13 @@ class AllowedUserIn(BaseModel):
 
 
 class ApiTokenIn(BaseModel):
-    """A new service token's name. The caller's identity becomes
-    ``token:<name>``, so the name is a plain slug."""
+    """A new service token. The caller's identity becomes ``token:<name>``, so
+    the name is a plain slug. ``scope`` has no default: nobody should get an
+    admin token by leaving a field out."""
     name: str
+    scope: Literal["admin", "read"]
+    expires_in_days: int | None = Field(default=None, ge=1, le=90)
+    app_ids: list[int] | None = Field(default=None, min_length=1)   # None = every app
 
     @field_validator("name")
     @classmethod
@@ -163,6 +181,15 @@ class ApiTokenIn(BaseModel):
         if not v or len(v) > 64 or not all(c.isalnum() or c in "-_" for c in v):
             raise ValueError("name: letters, digits, '-' and '_' only (max 64)")
         return v
+
+    @model_validator(mode="after")
+    def _limits(self) -> "ApiTokenIn":
+        if self.scope == "admin":
+            if self.app_ids is not None:   # it would not be enforced, so say so
+                raise ValueError("an admin token cannot be limited to some apps")
+        elif self.expires_in_days is None:
+            raise ValueError("this scope needs expires_in_days (1-90)")
+        return self
 
 
 class WaitlistIn(BaseModel):

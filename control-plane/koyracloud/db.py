@@ -86,6 +86,30 @@ class Database:
                     with self.engine.begin() as conn:
                         conn.execute(text(f"ALTER TABLE users ADD COLUMN {col} {typ}"))
 
+        # api_tokens gained a scope, an expiry and an app list after release.
+        if "api_tokens" in insp.get_table_names():
+            t_cols = {c["name"] for c in insp.get_columns("api_tokens")}
+            if "scope" not in t_cols:
+                with self.engine.begin() as conn:
+                    # Python's sqlite3 opens no transaction for an ALTER. Without
+                    # this BEGIN, a crash before the UPDATE would leave the column
+                    # in place and every existing token refused for good.
+                    if self.engine.dialect.name == "sqlite":
+                        conn.execute(text("BEGIN IMMEDIATE"))
+                    conn.execute(text(
+                        "ALTER TABLE api_tokens ADD COLUMN scope VARCHAR(16) "
+                        "DEFAULT '' NOT NULL"))
+                    # Runs once, with the column: tokens made before scopes were
+                    # all admin tokens. A later row with no scope stays refused.
+                    conn.execute(text("UPDATE api_tokens SET scope = 'admin'"))
+            # DATETIME on SQLite; Postgres has no such type.
+            when = Base.metadata.tables["api_tokens"].c.expires_at.type.compile(self.engine.dialect)
+            for col, typ in (("expires_at", when),
+                             ("app_ids", "TEXT DEFAULT '' NOT NULL")):
+                if col not in t_cols:
+                    with self.engine.begin() as conn:
+                        conn.execute(text(f"ALTER TABLE api_tokens ADD COLUMN {col} {typ}"))
+
         # domain_certs gained ownership_verification columns after its release.
         if "domain_certs" in insp.get_table_names():
             dc_cols = {c["name"] for c in insp.get_columns("domain_certs")}

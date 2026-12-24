@@ -192,10 +192,11 @@ def scoped(tmp_path):
     )
     db = Database(settings.db_url)
     db.create_all()
-    deployer = Deployer(settings=settings, docker=FakeDocker(),
+    docker = FakeDocker()
+    deployer = Deployer(settings=settings, docker=docker,
                         crypto=CryptoBox(settings.secret_key),
                         cloner=make_fake_cloner())
-    app = create_app(settings=settings, db=db, docker=FakeDocker(),
+    app = create_app(settings=settings, db=db, docker=docker,
                      deployer=deployer, run_async=False)
 
     def as_user(login: str):
@@ -210,4 +211,4 @@ def scoped(tmp_path):
             s.commit()
 
     return {"as_user": as_user, "invite": invite, "db": db, "settings": settings,
-            "app": app}
+            "app": app, "docker": docker}

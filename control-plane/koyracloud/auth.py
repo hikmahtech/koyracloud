@@ -6,6 +6,7 @@ allowlist and session encode/decode are pure and unit-tested. A dev-login bypass
 """
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import secrets
 
@@ -25,6 +26,58 @@ GITHUB_USER = "https://api.github.com/user"
 # leaked token easy to recognise and grep for; only its sha256 is stored.
 API_TOKEN_PREFIX = "koyra_"
 TOKEN_IDENTITY_PREFIX = "token:"
+
+# What a token may call. An "admin" token acts as the admin who made it. Every
+# other scope is an allow-list of (method, route template): a route that is not
+# listed is refused, so a new route is closed to it until someone adds it here
+# (tests/test_token_scopes.py fails until then). List a route by what it does,
+# not by its method: GET .../analytics writes a row, GET .../logs holds a thread,
+# GET .../env returns plain values.
+ADMIN_SCOPE = "admin"
+TOKEN_SCOPES: dict[str, frozenset[tuple[str, str]]] = {
+    "read": frozenset({
+        ("GET", "/api/me"),
+        ("GET", "/api/apps"),
+        ("GET", "/api/apps/status"),
+        ("GET", "/api/apps/{app_id}"),
+        ("GET", "/api/apps/{app_id}/status"),
+        ("GET", "/api/apps/{app_id}/uptime"),
+        ("GET", "/api/apps/{app_id}/background"),
+        ("GET", "/api/apps/{app_id}/deploys"),
+        ("GET", "/api/apps/{app_id}/runtime-logs"),
+        ("GET", "/api/apps/{app_id}/workers/{worker}/logs"),
+        ("GET", "/api/apps/{app_id}/cron/{job_id}/runs"),
+        ("GET", "/api/apps/{app_id}/cron/{job_id}/runs/{run_id}/log"),
+        ("GET", "/api/deploys/{deploy_id}"),
+        ("GET", "/api/deploys/{deploy_id}/log"),
+    }),
+}
+
+
+class TokenLogin(str):
+    """The identity ``token:<name>`` with what the token may do, as checked when
+    the request came in. Carrying it saves a database lookup at every check: one
+    made while a route holds its own connection can use up the pool. The same
+    text as a plain ``str`` has no rights."""
+    scope: str
+    app_ids: frozenset[int] | None   # None = every app
+    expires_at: dt.datetime | None
+
+    def __new__(cls, name: str, scope: str, app_ids: frozenset[int] | None,
+                expires_at: dt.datetime | None) -> "TokenLogin":
+        self = super().__new__(cls, TOKEN_IDENTITY_PREFIX + name)
+        self.scope, self.app_ids, self.expires_at = scope, app_ids, expires_at
+        return self
+
+
+# Each call to these runs docker or returns a lot of text, so they have their own,
+# lower limit for scoped tokens.
+LOG_ROUTES = frozenset({
+    "/api/apps/{app_id}/runtime-logs",
+    "/api/apps/{app_id}/workers/{worker}/logs",
+    "/api/apps/{app_id}/cron/{job_id}/runs/{run_id}/log",
+    "/api/deploys/{deploy_id}/log",
+})
 
 
 def is_allowed(login: str, allowed_logins: list[str]) -> bool:
@@ -108,8 +161,15 @@ def new_api_token() -> str:
     return API_TOKEN_PREFIX + secrets.token_urlsafe(32)
 
 
-def hash_api_token(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
+def hash_api_token(token: str, scope: str = ADMIN_SCOPE) -> str:
+    """What the database stores. A scoped token is hashed with its scope and with
+    another function, so no string a caller can send has an admin hash equal to
+    it. A changed ``scope`` column therefore cannot promote a token, and a
+    release from before scopes (which made every token an admin) does not know
+    it after a rollback."""
+    if scope == ADMIN_SCOPE:
+        return hashlib.sha256(token.encode()).hexdigest()
+    return hashlib.sha512(f"{scope}:{token}".encode()).hexdigest()[:64]
 
 
 def bearer_token(authorization: str | None) -> str | None:

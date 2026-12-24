@@ -24,7 +24,7 @@ from typing import Callable
 import httpx
 from sqlalchemy import func, text
 
-from koyracloud import github, redisbus
+from koyracloud import github, redact, redisbus
 from koyracloud.build_hints import detect_log_hints
 from koyracloud.config import Settings
 from koyracloud.crypto import CryptoBox
@@ -295,6 +295,16 @@ class Deployer:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _hide_known(self, db: Database, app_id: int, **what: bool) -> Callable[[str], str]:
+        """A redactor for this app (``what``: see ``redact.for_app``). If the
+        values to hide cannot be read, it hides the whole text."""
+        try:
+            with db.session() as s:
+                return redact.for_app(s, s.get(App, app_id), self.crypto, self.settings, **what)
+        except Exception as e:  # noqa: BLE001 - never let this break the failure path
+            print(f"[koyra] cannot redact: {type(e).__name__}", file=sys.stderr)
+            return lambda _: "(hidden: could not check it for secret values)"
+
     def _post_failure_webhook(self, db: Database, deploy_id: int, url: str,
                               app_name: str, error: str) -> None:
         """Best-effort machine-readable failure notification (issue #61): POST
@@ -305,7 +315,9 @@ class Deployer:
         a broken webhook can never crash or delay the deploy-failure path."""
         try:
             with db.session() as s:
-                log = s.get(Deploy, deploy_id).log or ""
+                d = s.get(Deploy, deploy_id)
+                log, app_id = d.log or "", d.app_id
+            log = self._hide_known(db, app_id)(log)   # before the cut
             tail = "\n".join(log.splitlines()[-50:])
             httpx.post(url, json={"app": app_name, "deploy_id": deploy_id,
                                   "status": "failed", "error": error,
@@ -727,11 +739,15 @@ class Deployer:
             for tok in (self.settings.github_pat, git_token, owner_token):
                 if tok:
                     msg = msg.replace(tok, "***")
-            emit(f"[koyra] FAILED: {msg}", "failed")
-            for hint in detect_log_hints([*build_log_lines, msg]):
+            # The app's own log keeps plain env values, which its people can read
+            # anyway. The email and the webhook leave the platform, so there they go.
+            for_log = self._hide_known(db, app_id, env=False, url_logins=False)
+            raw, msg = msg, self._hide_known(db, app_id)(msg)
+            emit(f"[koyra] FAILED: {for_log(raw)}", "failed")
+            for hint in detect_log_hints([*build_log_lines, raw]):
                 emit(f"[koyra] Hint: {hint}")
             # Full traceback goes to the server's stderr only, never the UI log.
-            print(traceback.format_exc(), file=sys.stderr)
+            print(f"{type(exc).__name__}:", for_log(traceback.format_exc()), file=sys.stderr)
             self._fire(app_id, "deploy_failed", msg, hosts[0] if hosts else "")
             # Machine-readable failure webhook (issue #61). Only reachable once
             # the manifest parsed — a failure before that (e.g. a clone error)
