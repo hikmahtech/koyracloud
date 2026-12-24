@@ -9,10 +9,9 @@ import argparse
 import sys
 from pathlib import Path
 
-import yaml
 from pydantic import ValidationError
 
-from koyracloud.manifest import Manifest, parse_manifest
+from koyracloud.manifest import Manifest, parse_manifest, unknown_keys
 
 DEFAULT_MANIFEST = Path(".paas/app.yaml")
 
@@ -45,13 +44,6 @@ def _format_error(exc: Exception) -> str:
     return f"  {exc}"
 
 
-def _unknown_top_level_keys(text: str) -> list[str]:
-    data = yaml.safe_load(text)
-    if not isinstance(data, dict):
-        return []
-    return sorted(set(data) - set(Manifest.model_fields))
-
-
 def _summary(m: Manifest) -> str:
     return "\n".join([
         f"OK  {m.name}",
@@ -78,10 +70,11 @@ def _validate(path_arg: str, strict: bool) -> int:
         print(_format_error(exc), file=sys.stderr)
         return 1
 
-    if strict:
-        for key in _unknown_top_level_keys(text):
-            print(f"warning: unknown top-level key {key!r} (ignored by the "
-                  f"control plane)", file=sys.stderr)
+    unknown = unknown_keys(manifest)
+    for line in unknown:
+        print(f"{'error' if strict else 'warning'}: {line}", file=sys.stderr)
+    if unknown and strict:
+        return 1
 
     print(_summary(manifest))
     return 0
@@ -99,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
              "(default: .paas/app.yaml)")
     validate.add_argument(
         "--strict", action="store_true",
-        help="also warn on unknown top-level manifest keys")
+        help="fail on unknown manifest keys, as the next release will")
 
     args = parser.parse_args(argv)
     if args.command == "validate":

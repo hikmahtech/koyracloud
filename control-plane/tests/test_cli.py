@@ -1,4 +1,6 @@
 """Tests for ``koyra validate`` (koyracloud.cli)."""
+import pytest
+
 from koyracloud.cli import main
 
 VALID = """
@@ -91,22 +93,9 @@ def test_validate_missing_file_exits_1(tmp_path, capsys):
     assert "no such file" in capsys.readouterr().err
 
 
-def test_validate_strict_warns_on_unknown_key(tmp_path, capsys):
+@pytest.mark.parametrize("flags, code, word", [([], 0, "warning"), (["--strict"], 1, "error")])
+def test_validate_reports_unknown_keys(tmp_path, capsys, flags, code, word):
     manifest = tmp_path / "app.yaml"
-    manifest.write_text("name: x\nstart: y\nport: 8000\nbogus_key: 1\n")
-
-    rc = main(["validate", "--strict", str(manifest)])
-
-    assert rc == 0
-    err = capsys.readouterr().err
-    assert "unknown top-level key 'bogus_key'" in err
-
-
-def test_validate_without_strict_does_not_warn_on_unknown_key(tmp_path, capsys):
-    manifest = tmp_path / "app.yaml"
-    manifest.write_text("name: x\nstart: y\nport: 8000\nbogus_key: 1\n")
-
-    rc = main(["validate", str(manifest)])
-
-    assert rc == 0
-    assert capsys.readouterr().err == ""
+    manifest.write_text("name: x\nstart: y\nworker: []\n")
+    assert main(["validate", *flags, str(manifest)]) == code
+    assert f"{word}: unknown key 'worker' is ignored. Did you mean 'workers'?" in capsys.readouterr().err

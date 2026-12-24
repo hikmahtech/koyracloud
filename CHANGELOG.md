@@ -47,6 +47,10 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **Misspelled manifest keys are reported** — `worker:` for `workers:` removed the workers of an app
+  without a word. The deploy log and `koyra validate` now warn about each unknown key, also inside
+  workers, cron jobs and `notify`. **The next release refuses them**; `koyra validate --strict` does it
+  now (#93).
 - **A new runtime image reaches the apps** — a deploy now builds again when the base image changed.
   Before, it reused the old image and said it was live. `deploy.sh` builds and pushes the runtime
   image too. The first deploy of each app after this update builds once more (#94).

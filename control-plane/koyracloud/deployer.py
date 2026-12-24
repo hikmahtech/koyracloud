@@ -34,7 +34,7 @@ from koyracloud.db import Database
 from koyracloud.docker_ctl import DockerControl, DockerUnavailable
 from koyracloud.dockerfile import ARG_NAME, render_dockerfile
 from koyracloud.healthcheck_preflight import detect_healthcheck_hint, missing_healthcheck_hint
-from koyracloud.manifest import Manifest, parse_manifest
+from koyracloud.manifest import Manifest, parse_manifest, unknown_keys
 from koyracloud.models import App, AppAnalytics, AppPin, BuiltImage, CronJob, Deploy
 from koyracloud.notifier import AlertStats
 from koyracloud.stack_render import render_stack, worker_service_name
@@ -651,6 +651,8 @@ class Deployer:
                 emit("[koyra] no manifest found; repo looks static → runtime: static")
             emit(f"[koyra] manifest ok: {manifest.name} (runtime={manifest.runtime})"
                  + (f" from {manifest_path}" if manifest_path else ""))
+            for line in unknown_keys(manifest):
+                emit(f"[koyra] Warning: manifest: {line}. The next release of koyracloud refuses it")
             # Only a warning: the app may have a default, or need it for one feature.
             provided = {*secret_values, *env_overrides, *manifest.env, *(("REDIS_URL",) if manifest.redis else ())}
             if missing := [name for name in manifest.secrets if name not in provided]:
