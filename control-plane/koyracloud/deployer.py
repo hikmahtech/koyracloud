@@ -30,7 +30,7 @@ from koyracloud.config import Settings
 from koyracloud.crypto import CryptoBox
 from koyracloud.db import Database
 from koyracloud.docker_ctl import DockerControl
-from koyracloud.dockerfile import render_dockerfile
+from koyracloud.dockerfile import ARG_NAME, render_dockerfile
 from koyracloud.healthcheck_preflight import detect_healthcheck_hint
 from koyracloud.manifest import Manifest, parse_manifest
 from koyracloud.models import App, AppAnalytics, AppPin, BuiltImage, CronJob, Deploy
@@ -561,6 +561,11 @@ class Deployer:
                 emit("[koyra] no manifest found; repo looks static → runtime: static")
             emit(f"[koyra] manifest ok: {manifest.name} (runtime={manifest.runtime})"
                  + (f" from {manifest_path}" if manifest_path else ""))
+            # Only a warning: the app may have a default, or need it for one feature.
+            provided = {*secret_values, *env_overrides, *manifest.env, *(("REDIS_URL",) if manifest.redis else ())}
+            if missing := [name for name in manifest.secrets if name not in provided]:
+                emit("[koyra] Warning: the manifest lists secrets that have no value: "
+                     f"{', '.join(missing)}. The app starts without them. Set them on the Secrets tab.")
             # A pinned app is pinned because it keeps state on its node. More
             # than one copy would spread over nodes on its first deploy, then
             # all move to whichever node got recorded: refuse it before
@@ -594,6 +599,11 @@ class Deployer:
             # Resolved before the render because a generated Dockerfile has to
             # DECLARE each arg for the build steps to see it.
             build_args = {**manifest.env, **env_overrides}
+            # Out of the hash too, or a change would rebuild and still have no effect.
+            if bad := sorted(k for k in build_args if not ARG_NAME.fullmatch(k)):
+                emit("[koyra] Warning: not passed to the build, because the name is not valid: "
+                     + ", ".join(repr(k) for k in bad))
+                build_args = {k: v for k, v in build_args.items() if k not in bad}
             if manifest.uses_dockerfile:
                 dockerfile = manifest.dockerfile or "Dockerfile"
                 dockerfile_path = build_ctx / dockerfile

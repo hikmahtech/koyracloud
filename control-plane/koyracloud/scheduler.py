@@ -146,12 +146,11 @@ def reap_stale_runs(db: Database, docker: DockerControl, timeout: int,
     return reaped
 
 
-def launch(db: Database, docker: DockerControl, settings: Settings,
-           crypto: CryptoBox, cron_job_id: int, *,
-           now: dt.datetime | None = None, on_event: OnEvent | None = None) -> int | None:
-    """Run one cron job to completion from the app's live image and record a
-    ``CronRun``. Returns the run id, or None if the app has no live deploy yet
-    (nothing to run) or the job/app vanished."""
+def open_run(db: Database, settings: Settings, crypto: CryptoBox, cron_job_id: int,
+             now: dt.datetime | None = None) -> tuple[int, dict | Exception] | None:
+    """Record a ``CronRun`` as started. Returns its id and what ``finish_run``
+    needs: the arguments of the job, or why it cannot start. None if the app has
+    no live deploy yet (nothing to run) or the job/app vanished."""
     now = now or _utcnow()
     with db.session() as s:
         job = s.get(CronJob, cron_job_id)
@@ -174,28 +173,39 @@ def launch(db: Database, docker: DockerControl, settings: Settings,
                  .order_by(BuiltImage.id.desc()).first())
         image = (built.tag if built else
                  f"{settings.registry}/koyra-app-{app.name}:{live.commit[:12]}")
-        command = job.command
-        env = {e.key: e.value for e in app.env_vars}
-        env.update({sec.key: crypto.decrypt(sec.value_encrypted) for sec in app.secrets})
-        for k in (MANIFEST_ENV, GIT_TOKEN_SECRET):   # deployer-only, never in the app
-            env.pop(k, None)
-        ar = s.get(AppRedis, app.id)
-        if ar is not None:
-            env["REDIS_URL"] = redisbus.redis_url(
-                ar.username, crypto.decrypt(ar.password_encrypted),
-                settings.redis_host, settings.redis_port)
+        spec: dict | Exception
+        try:
+            env = {e.key: e.value for e in app.env_vars}
+            env.update({sec.key: crypto.decrypt(sec.value_encrypted) for sec in app.secrets})
+            for k in (MANIFEST_ENV, GIT_TOKEN_SECRET):   # deployer-only, never in the app
+                env.pop(k, None)
+            ar = s.get(AppRedis, app.id)
+            if ar is not None:
+                env["REDIS_URL"] = redisbus.redis_url(
+                    ar.username, crypto.decrypt(ar.password_encrypted),
+                    settings.redis_host, settings.redis_port)
+            spec = {"image": image, "command": job.command, "env": env}
+        except Exception as exc:  # noqa: BLE001 - shown as a failed run
+            spec = RuntimeError(f"could not decrypt the app's secrets ({type(exc).__name__}). "
+                                "Was KOYRA_SECRET_KEY changed?")
         # Mark the fire time + open the run BEFORE launching so a concurrent tick
         # (or manual trigger) sees it as running and skips.
         job.last_run_at = now
         run = CronRun(cron_job_id=job.id, status="running", started_at=now)
         s.add(run)
         s.commit()
-        run_id = run.id
+        return run.id, spec
 
+
+def finish_run(db: Database, docker: DockerControl, settings: Settings, cron_job_id: int,
+               run_id: int, spec: dict | Exception, on_event: OnEvent | None = None) -> None:
+    """Run the job to completion and record how it ended."""
     name = _job_container(cron_job_id, run_id)
     status, exit_code, log = "success", 0, ""
     try:
-        exit_code, log = docker.run_job(name, image, command, env=env,
+        if isinstance(spec, Exception):
+            raise spec
+        exit_code, log = docker.run_job(name, spec["image"], spec["command"], env=spec["env"],
                                         networks=[settings.traefik_network],
                                         timeout=settings.cron_job_timeout)
         log = newest_part(log, LOG_CHARS)
@@ -211,7 +221,18 @@ def launch(db: Database, docker: DockerControl, settings: Settings,
             run.finished_at = _utcnow()
             s.commit()
     report_change(db, cron_job_id, on_event)
-    return run_id
+
+
+def launch(db: Database, docker: DockerControl, settings: Settings,
+           crypto: CryptoBox, cron_job_id: int, *,
+           now: dt.datetime | None = None, on_event: OnEvent | None = None) -> int | None:
+    """Run one cron job to completion from the app's live image. Returns the run
+    id, or None if there was nothing to run."""
+    opened = open_run(db, settings, crypto, cron_job_id, now)
+    if opened is None:
+        return None
+    finish_run(db, docker, settings, cron_job_id, *opened, on_event=on_event)
+    return opened[0]
 
 
 class CronScheduler:

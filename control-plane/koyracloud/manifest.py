@@ -20,7 +20,7 @@ _PROC_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$")
 
 
 def _valid_proc_name(v: str) -> str:
-    if not _PROC_NAME.match(v):
+    if not _PROC_NAME.fullmatch(v):
         raise ValueError(
             "name must be lowercase letters/digits/hyphens (1-40 chars, "
             "no leading/trailing hyphen)")

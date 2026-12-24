@@ -47,6 +47,17 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **Deleting an app stops it first** — if docker cannot remove its services, the app stays in the
+  dashboard and the API answers 502, so you can try again. Before, the app could vanish and keep
+  running. A delete during a deploy is refused with 409 (#98).
+- **The API no longer reports success for work not done** — removing a member or secret that does not
+  exist answers 404. "Run now" answers 409 when there is no live deploy, and otherwise returns the
+  `run_id`. Turning analytics on or off requires `enabled`. An unknown `/api/` path answers 404, not
+  the dashboard page (#99).
+- **Deploys warn about missing secrets and bad names** — the log names secrets that the manifest
+  lists but that have no value, and variables whose name cannot be passed to the build. Names are
+  trimmed when saved (#99).
+- **A cron job whose secrets cannot be decrypted shows a failed run** instead of nothing (#99).
 - **Cut cron logs say so** — a run's log that is too long now starts with a notice, and no longer
   starts in the middle of a line, which could be half of a secret (#173).
 - **Blog corrections reach the site** — when Payload also has a post, the copy that changed last is
