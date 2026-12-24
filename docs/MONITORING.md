@@ -125,11 +125,11 @@ short commit hash. CI does not touch your swarm: you choose when to run a new im
 
 - **New version:** `docker service update --image <repo>/koyracloud:<hash> koyracloud_control-plane`.
   You can let a timer on a manager do this, as the reference homelab does.
-- **Settings only** (e.g. `KOYRA_REDIS_HOST`, the Traefik rule): run `deploy.sh` with the image that
-  is live now. It applies `koyracloud.env` and all overlays, and builds no control plane:
-  `KOYRA_IMAGE=<repo>/koyracloud:<hash> DOCKER_CONTEXT=<context> bash deploy/deploy.sh`
-- **Your own checkout:** `KOYRA_IMAGE=koyracloud:local DOCKER_CONTEXT=<context> bash deploy/deploy.sh`.
-  Without `KOYRA_IMAGE`, the script refuses to replace an image that came from a registry.
+- **Settings only** (e.g. `KOYRA_REDIS_HOST`, the Traefik rule):
+  `DOCKER_CONTEXT=<context> bash deploy/deploy.sh --settings-only`. It applies `koyracloud.env` and all
+  overlays, keeps the live image and builds nothing.
+- **Your own checkout:** `DOCKER_CONTEXT=<context> bash deploy/deploy.sh --build`. Without an option, the
+  script refuses to replace an image that it did not build.
 
 The **homelab-gitops** side (scrape job, alerts, dashboard) **auto-deploys on
 merge** to main (the on-merge Ansible pipeline maps changed files to the

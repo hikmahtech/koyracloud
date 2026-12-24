@@ -50,8 +50,8 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 - **A fresh install works with the example settings** — `install.sh` creates the Redis directory and
   refuses the example apps domain. Your Traefik network, cert resolver and entrypoint now also reach
   the apps, not only the dashboard (#102).
-- **`deploy.sh` no longer replaces a released image without asking** — it stops and shows both
-  choices. It also stops when its docker context is not the control node (#102).
+- **`deploy.sh` no longer replaces a released image without asking** — use
+  `--settings-only` to keep it and apply your settings, or `--build` for your checkout. It also stops when its docker context is not the control node (#102).
 - **The apex redirector deploys an edited Caddyfile** — set `KOYRA_APEX_HASH` as its stack file shows (#102).
 - **Misspelled manifest keys are reported** — `worker:` for `workers:` removed the workers of an app
   without a word. The deploy log and `koyra validate` now warn about each unknown key, also inside

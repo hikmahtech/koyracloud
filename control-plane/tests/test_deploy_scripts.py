@@ -8,9 +8,13 @@ import yaml
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 FAKE = """#!/bin/sh
+case "$*" in *"stack deploy"*) echo "stack deploy image=$KOYRA_IMAGE" >> "$CALLS" ;; esac
 echo "$*" >> "$CALLS"
 case "$*" in
-  *"service inspect"*) [ -n "$LIVE" ] && echo "$LIVE" || exit 1 ;;
+  *"service inspect"*) case "$LIVE" in
+    "") echo "Error: no such service: koyracloud_control-plane" >&2; exit 1 ;;
+    ERROR) echo "ssh: connection reset" >&2; exit 1 ;;
+    *) echo "WARNING: old client" >&2; echo "$LIVE" ;; esac ;;
   *"{{.Name}}"*) echo node1 ;;
   *"LocalNodeState"*) echo active ;;
   *"ControlAvailable"*) echo true ;;
@@ -25,31 +29,47 @@ def run(tmp_path):
     (tmp_path / "docker").chmod(0o755)
     calls = tmp_path / "calls"
 
-    def _run(script, live="", **env):
+    def _run(script, *args, live="", **env):
         calls.write_text("")
-        r = subprocess.run(["bash", str(DEPLOY / script)], capture_output=True, text=True, timeout=60, env={
+        r = subprocess.run(["bash", str(DEPLOY / script), *args], capture_output=True, text=True, timeout=60, env={
             "PATH": f"{tmp_path}:{os.environ['PATH']}", "CALLS": str(calls), "LIVE": live,
             "KOYRA_ENV_FILE": "/nonexistent", "KOYRA_CONTROL_NODE": "node1", "KOYRA_HOST": "h.test", **env})
         return r, calls.read_text()
     return _run
 
 
-def test_deploy_builds_on_a_fresh_or_local_install(run):
-    for live in ("", "koyracloud:local"):
-        r, calls = run("deploy.sh", live=live)
+def test_deploy_builds_on_a_fresh_install_or_over_its_own_image(run):
+    for live, env in (("", {}), ("koyracloud:local", {}), ("me/koyracloud:dev", {"KOYRA_IMAGE": "me/koyracloud:dev"})):
+        r, calls = run("deploy.sh", live=live, **env)
         assert r.returncode == 0, r.stderr
         assert "build -f control-plane/Dockerfile" in calls and "stack deploy" in calls
 
 
-def test_deploy_does_not_replace_a_registry_image_unasked(run):
-    live = "acme/koyracloud:abc1234@sha256:00"
-    r, calls = run("deploy.sh", live=live)
-    assert r.returncode == 1 and "KOYRA_IMAGE=acme/koyracloud:abc1234 " in r.stderr
+RELEASE = "acme/koyracloud:abc1234@sha256:00"
+
+
+@pytest.mark.parametrize("env", [{}, {"KOYRA_IMAGE": "acme/koyracloud:old"}])
+def test_deploy_does_not_replace_a_release_unasked(run, env):
+    r, calls = run("deploy.sh", live=RELEASE, DOCKER_CONTEXT="prod", **env)
+    assert r.returncode == 1 and r.stderr.count("DOCKER_CONTEXT=prod ") == 2
     assert "stack deploy" not in calls and "build" not in calls
-    r, calls = run("deploy.sh", live=live, KOYRA_IMAGE="acme/koyracloud:abc1234")
-    assert r.returncode == 0 and "stack deploy" in calls and "control-plane/Dockerfile" not in calls
-    r, calls = run("deploy.sh", live=live, KOYRA_IMAGE="koyracloud:local")
-    assert r.returncode == 0 and "control-plane/Dockerfile" in calls
+
+
+def test_settings_only_keeps_the_exact_image_and_builds_nothing(run):
+    r, calls = run("deploy.sh", "--settings-only", live=RELEASE, KOYRA_CONTROL_NODE="other")
+    assert r.returncode == 0, r.stderr
+    assert f"stack deploy image={RELEASE}" in calls and "build" not in calls and "push" not in calls
+    assert run("deploy.sh", "--settings-only")[0].returncode == 1       # nothing live to keep
+
+
+def test_build_replaces_a_release_when_asked(run):
+    r, calls = run("deploy.sh", "--build", live=RELEASE)
+    assert r.returncode == 0 and "stack deploy image=koyracloud:local" in calls
+
+
+def test_an_unknown_answer_is_not_a_fresh_install(run):
+    r, calls = run("deploy.sh", live="ERROR")
+    assert r.returncode == 1 and "cannot see what is live" in r.stderr and "build" not in calls
 
 
 def test_deploy_stops_when_the_image_would_land_on_another_node(run):

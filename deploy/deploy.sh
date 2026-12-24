@@ -2,7 +2,14 @@
 # Build + load the control-plane image onto the manager and deploy the stack.
 # Instance config lives in deploy/koyracloud.env (gitignored). Prereqs and the
 # eight Docker secrets are described in deploy/README.md.
+#
+#   deploy.sh                  build this checkout and deploy it. Stops if the live
+#                              control plane is another image, such as a release
+#   deploy.sh --settings-only  apply koyracloud.env, keep the live image, build nothing
+#   deploy.sh --build          build this checkout, whatever is live
 set -euo pipefail
+MODE=${1:-}
+case "$MODE" in ""|--settings-only|--build) ;; *) echo "unknown option: $MODE" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."
 
 ENV_FILE=${KOYRA_ENV_FILE:-deploy/koyracloud.env}
@@ -24,23 +31,30 @@ fi
 CTX=${DOCKER_CONTEXT:-default}
 IMAGE=${KOYRA_IMAGE:-koyracloud:local}
 
-LIVE=$(docker --context "$CTX" service inspect koyracloud_control-plane \
-  --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' 2>/dev/null || true)
-LIVE=${LIVE%@*}
+# Only "no such service" means a fresh install. Any other error must not look like one.
+if ! LIVE=$(docker --context "$CTX" service inspect koyracloud_control-plane \
+    --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' 2>&1); then
+  case "$LIVE" in
+    *[Nn]"o such service"*) LIVE= ;;
+    *) echo "error: cannot see what is live on '$CTX': $LIVE" >&2; exit 1 ;;
+  esac
+fi
+LIVE=${LIVE##*$'\n'}      # docker may print a warning first
 [ -z "$LIVE" ] || echo "==> live now: $LIVE"
-# A name with a slash comes from a registry (CI built it). Do not replace it with
-# whatever this checkout happens to hold, unless asked to.
-case "${KOYRA_IMAGE:-}:$LIVE" in
-  :*/*)
-    echo "error: the live control plane runs an image from a registry. Choose one:" >&2
-    echo "  KOYRA_IMAGE=$LIVE $0   keeps it and applies your settings" >&2
-    echo "  KOYRA_IMAGE=koyracloud:local $0   replaces it with a build of this checkout" >&2
-    exit 1 ;;
-esac
 
-case "$IMAGE" in
-*/*) echo "==> using $IMAGE from its registry (no build)" ;;
-*)
+if [ "$MODE" = --settings-only ]; then
+  [ -n "$LIVE" ] || { echo "error: no control plane is live on '$CTX' yet" >&2; exit 1; }
+  IMAGE=$LIVE
+elif [ "$MODE" != --build ] && [ -n "$LIVE" ] && [ "${LIVE%@*}" != "$IMAGE" ]; then
+  # Such as a release that CI built. Do not replace it with whatever this
+  # checkout holds, unless asked to.
+  echo "error: the live control plane is not '$IMAGE'. Choose one:" >&2
+  echo "  DOCKER_CONTEXT=$CTX $0 --settings-only   keeps it and applies your settings" >&2
+  echo "  DOCKER_CONTEXT=$CTX $0 --build           replaces it with a build of this checkout" >&2
+  exit 1
+fi
+
+if [ "$MODE" != --settings-only ]; then
 # The image is loaded on one node only, so the control plane must run on that one.
 NODE=$(docker --context "$CTX" info --format '{{.Name}}')
 if [ "$NODE" != "$KOYRA_CONTROL_NODE" ]; then
@@ -56,8 +70,7 @@ docker build -f control-plane/Dockerfile -t "$IMAGE" \
 
 echo "==> loading $IMAGE onto $CTX"
 docker save "$IMAGE" | docker --context "$CTX" load
-;;
-esac
+fi
 
 echo "==> deploying stack"
 export KOYRA_IMAGE="$IMAGE"
@@ -93,7 +106,7 @@ fi
 if [ "${KOYRA_WILDCARD_CERT:-}" = "1" ]; then
   STACK_FILES+=(-c deploy/koyracloud-wildcard-cert.yml)
 fi
-docker --context "$CTX" stack deploy --resolve-image=never \
+docker --context "$CTX" stack deploy --with-registry-auth --resolve-image=never \
   "${STACK_FILES[@]}" koyracloud
 # Same image tag + unchanged spec won't recreate the task, so force a roll to
 # pick up the rebuilt image.
@@ -101,7 +114,7 @@ docker --context "$CTX" service update --force koyracloud_control-plane >/dev/nu
 
 # Here and not only in install.sh, so an update of koyracloud also updates the
 # base image of the apps. An app gets it on its next deploy.
-bash deploy/runtime-image.sh || echo "warning: the control plane is deployed, but the base image" \
+[ "$MODE" = --settings-only ] || bash deploy/runtime-image.sh || echo "warning: the control plane is deployed, but the base image" \
   "of the apps was not updated (see above). Run deploy/runtime-image.sh again" >&2
 
 echo "==> done. service:"
