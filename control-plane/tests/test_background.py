@@ -282,6 +282,8 @@ def test_a_long_run_log_says_it_was_cut(env):
     jid = _add_cron(env["db"], _make_app(env["db"], live=True))
     for log, stored in (("x" * 10_000, "x" * 10_000),
                         ("PASSWORD=" + "s" * 90 + " ok" * 3320, LOG_CUT_NOTICE + ("ok " * 3320).strip()),
+                        ("PASS=" + "a b " * 30 + "\n" + "ok\n" * 3320, LOG_CUT_NOTICE + "ok\n" * 3320),
+                        ("a\n" + "ok\n" * 3333 + "z", LOG_CUT_NOTICE + "ok\n" * 3333 + "z"),
                         ("x" * 10_001, LOG_CUT_NOTICE)):
         env["docker"].job_log = log
         run_id = scheduler.launch(env["db"], env["docker"], env["settings"], env["crypto"], jid)

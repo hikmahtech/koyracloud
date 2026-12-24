@@ -23,13 +23,16 @@ LOG_CUT_NOTICE = "[koyra] log cut: only the newest part is shown\n"
 
 
 def newest_part(log: str, chars: int) -> str:
-    """The end of a log, with a notice when it was cut. The first word goes too:
-    it can be the second half of a secret, which masking would not recognise."""
+    """The end of a log, with a notice when it was cut. The rest of the
+    line it was cut in goes too: it can be the second half of a secret, which
+    masking would not recognise. On one long line, only the rest of the word goes."""
     if len(log) <= chars:
         return log
     tail = log[-chars:]
-    rest = tail if log[-chars - 1].isspace() else (tail.split(None, 1)[1:] or [""])[0]
-    return LOG_CUT_NOTICE + rest
+    if log[-chars - 1] == "\n":
+        return LOG_CUT_NOTICE + tail
+    rest = tail.partition("\n")[2]
+    return LOG_CUT_NOTICE + (rest if rest.strip() else (tail.split(None, 1)[1:] or [""])[0])
 
 
 class DockerControl(Protocol):
