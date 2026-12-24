@@ -41,6 +41,12 @@ jobs:
       - name: Control-plane tests
         working-directory: control-plane
         run: uv run --locked --python 3.12 --with pytest pytest -q
+      # mcp/server.py on the oldest Python it supports, then with the official MCP
+      # client (pinned by hash). Its end-to-end test is in the step above.
+      - name: MCP server tests
+        run: |
+          uv run --no-project --python 3.11 --with pytest==9.0.2 pytest -q mcp/tests
+          uv run --locked --script mcp/tests/conformance.py
 
   lint:
     runs-on: ubuntu-latest
@@ -52,7 +58,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Ruff
         working-directory: control-plane
-        run: uvx ruff@0.15.16 check .
+        run: uvx ruff@0.15.16 check . ../mcp
 
   # Builds the control-plane image on every run (pull requests too), starts it
   # and scans it. Nothing is pushed here and no registry login happens.

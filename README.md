@@ -180,6 +180,8 @@ apps can opt in to pinning — see [ARCHITECTURE.md](docs/ARCHITECTURE.md)).
   the API with `Authorization: Bearer <token>`; an `admin` token acts as an admin, a
   `read` token only sees apps, deploys and logs, and expires within 90 days
   ([`docs/PERMISSIONS.md`](docs/PERMISSIONS.md) §10).
+- **Read-only MCP server** — lets Claude Code or another AI client see apps, deploys and logs
+  with a `read` token, and change nothing ([`mcp/README.md`](mcp/README.md)).
 
 ## Set up your own koyracloud
 
