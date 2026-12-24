@@ -160,10 +160,10 @@ It does not protect against:
 ## Work on it
 
 ```sh
-uv run --no-project --python 3.11 --with pytest pytest -q mcp/tests          # unit tests
-uv run --locked --script mcp/tests/conformance.py                            # with the official MCP client
+uv run --no-project --python 3.11 --with pytest pytest -q mcp/tests
+uv run --locked --script mcp/tests/conformance.py
 cd control-plane && uv run --locked --python 3.12 --with pytest pytest -q tests/test_mcp_e2e.py
 ```
 
-The last one runs the server against the real control plane with a fake docker. The switch
+The first runs the unit tests and the second uses the official MCP client. The last one runs the server against the real control plane with a fake docker. The switch
 `--test-allow-http-loopback` exists for these tests only.
