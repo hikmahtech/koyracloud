@@ -14,10 +14,9 @@ from pathlib import Path
 from typing import Callable
 
 import httpx
-from cryptography.fernet import InvalidToken
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 
 from koyracloud import (analytics, audit, auth, github, metrics as kmetrics, monitor,
                         notifier, redact, redisbus, scheduler, webhooks)
@@ -49,8 +48,6 @@ SSE_KEEPALIVE_SECONDS = 15.0   # idle time before the deploy log stream sends a 
 # wildcard record: the edge IPs every proxied host in that zone shares.
 _WILDCARD_PROBE = "koyra-wildcard-probe"
 _EMAIL_RE = _re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-# The login part of any URL in a log: "://user:password@".
-_URL_LOGIN_RE = _re.compile(r"""://[^/\s"'<>]*@""")
 # The most one log response gives a scoped token. Such a token feeds an AI model
 # that is paid by the character, so the bill is capped here, not in the client.
 SCOPED_LOG_LINES = 200
@@ -62,7 +59,8 @@ SCOPED_CALLS_PER_MINUTE = 120
 SCOPED_LOG_READS_PER_MINUTE = 20
 SCOPED_LOG_READS_PER_DAY = 200
 BAD_TOKENS_PER_MINUTE = 10          # per client IP
-TOKEN_EVENTS_KEPT = 5000            # per token, so one token cannot push out another's
+TOKEN_EVENTS_KEPT = 5000            # per token, for refused calls and writes each
+TOKEN_EVENTS_SHOWN = 20             # the same, on the Team page
 UNKNOWN_TOKEN = "?"                 # never a real name: names are slugs
 LOG_CUT_NOTICE = "[koyra] log cut: only the newest part is shown\n"
 
@@ -195,15 +193,10 @@ def create_app(
     # ----- auth -----------------------------------------------------------
     def is_admin(login: str) -> bool:
         if login.startswith(auth.TOKEN_IDENTITY_PREFIX):
-            return _token_is_admin(login[len(auth.TOKEN_IDENTITY_PREFIX):])
+            return isinstance(login, auth.TokenLogin) and login.scope == auth.ADMIN_SCOPE
         if settings.dev_login and login == settings.dev_login:
             return True
         return auth.is_allowed(login, settings.allowed_logins)
-
-    def _live_token(name: str) -> ApiToken | None:
-        with db.session() as s:
-            t = s.query(ApiToken).filter_by(name=name, revoked_at=None).first()
-        return t if t is not None and not _token_problem(t) else None
 
     def _token_problem(t: ApiToken) -> str:
         """Why this token is refused whatever it calls, or ""."""
@@ -216,23 +209,8 @@ def create_app(
             return "token expired"
         return ""
 
-    def _token_is_admin(name: str) -> bool:
-        """An admin-scope token acts as an admin while the admin who made it
-        still is one: dropping someone from KOYRA_ALLOWED_LOGINS also cuts off
-        their tokens. A token of any other scope is never an admin."""
-        t = _live_token(name)
-        return (t is not None and t.scope == auth.ADMIN_SCOPE
-                and bool(t.created_by) and is_admin(t.created_by))
-
     def _is_scoped_token(login: str) -> bool:
         return login.startswith(auth.TOKEN_IDENTITY_PREFIX) and not is_admin(login)
-
-    def _token_app_ids(login: str) -> set[int] | None:
-        """The apps a scoped token may see; None means every app."""
-        t = _live_token(login[len(auth.TOKEN_IDENTITY_PREFIX):])
-        if t is None or t.scope == auth.ADMIN_SCOPE:
-            return set()
-        return None if t.app_ids == "" else set(json.loads(t.app_ids))
 
     _admin_rl = RateLimiter(ADMIN_CALLS_PER_MINUTE, 60)
     _scoped_rl = RateLimiter(SCOPED_CALLS_PER_MINUTE, 60)
@@ -267,7 +245,10 @@ def create_app(
                     status=call["status"], client_ip=call["ip"][:64],
                     reason=call["reason"] or ("not allowed" if refused else "")))
                 s.flush()
-                mine = s.query(ApiTokenEvent).filter_by(token_name=call["token"])
+                # Refused calls and writes apart: a flood of refusals must not
+                # push out the record of a write.
+                mine = s.query(ApiTokenEvent).filter_by(token_name=call["token"]).filter(
+                    (ApiTokenEvent.reason != "") == refused)
                 oldest = (mine.order_by(ApiTokenEvent.id.desc())
                           .offset(TOKEN_EVENTS_KEPT - 1).first())
                 if oldest is not None:
@@ -319,7 +300,8 @@ def create_app(
             raise HTTPException(status_code=403, detail="not allowed")
         if t.scope != auth.ADMIN_SCOPE:
             _check_scope(t.scope, request)
-        return auth.TOKEN_IDENTITY_PREFIX + t.name
+        app_ids = None if t.app_ids == "" else frozenset(json.loads(t.app_ids))
+        return auth.TokenLogin(t.name, t.scope, app_ids, t.expires_at)
 
     def is_member(login: str) -> bool:
         with db.session() as s:
@@ -365,8 +347,7 @@ def create_app(
         """Owner, admin, or a member (teammate) of the app. A scoped token sees
         the apps on its list and nothing else."""
         if _is_scoped_token(login):
-            ids = _token_app_ids(login)
-            return ids is None or obj.id in ids
+            return login.app_ids is None or obj.id in login.app_ids
         return (obj.owner_login == login or is_admin(login)
                 or any(m.login == login.lower() for m in obj.members))
 
@@ -375,8 +356,7 @@ def create_app(
         if is_admin(login):
             return q
         if _is_scoped_token(login):
-            ids = _token_app_ids(login)
-            return q if ids is None else q.filter(App.id.in_(ids))
+            return q if login.app_ids is None else q.filter(App.id.in_(login.app_ids))
         member_of = s.query(AppMember.app_id).filter(AppMember.login == login.lower())
         return q.filter(or_(App.owner_login == login, App.id.in_(member_of)))
 
@@ -400,32 +380,19 @@ def create_app(
             raise HTTPException(status_code=404, detail="deploy not found")
         return d
 
-    def redactor_for(s, obj: App) -> Callable[[str], str]:
-        """Replaces every value the platform knows that could show up in this
-        app's logs: its env, secrets, Redis password and repo login, and the
-        platform's own credentials."""
-        pairs = [(e.key, e.value) for e in obj.env_vars]
-        encrypted = [(x.key, x.value_encrypted) for x in obj.secrets]
-        if ar := s.get(AppRedis, obj.id):
-            encrypted.append(("REDIS_URL", ar.password_encrypted))
-        for key, value in encrypted:
-            try:
-                pairs.append((key, crypto.decrypt(value)))
-            except InvalidToken:   # stored under another key: nothing to look for
-                logging.warning("cannot redact %s of app %s: it does not decrypt",
-                                key, obj.name)
-        pairs += [("REPO_LOGIN", v) for v in redact.repo_login(obj.repo_url)]
-        pairs += [(f.upper(), getattr(settings, f)) for f in redact.PLATFORM_SECRETS]
-        return redact.redactor(pairs)
+    def redactor_for(s, obj: App, login: str) -> Callable[[str], str]:
+        """Hides known values in this app's text. People and admin tokens can read
+        the app's plain env values anyway, and hiding "production" everywhere
+        would make their logs hard to read, so for them those stay."""
+        scoped = _is_scoped_token(login)
+        return redact.for_app(s, obj, crypto, settings, env=scoped, names=not scoped,
+                              url_logins=scoped)
 
     def log_for(login: str, text: str, redacted: Callable[[str], str]) -> str:
-        """A log as this caller may read it. Known values are replaced for
-        everyone, before any cut: half a secret would no longer match. A scoped
-        token also gets no URL logins, and only the newest part."""
+        """A log as this caller may read it. Known values go before any cut: half
+        a secret would no longer match. A scoped token gets the newest part only."""
         text = redacted(text)
-        if not _is_scoped_token(login):
-            return text
-        return cut_log(_URL_LOGIN_RE.sub("://", text))
+        return cut_log(text) if _is_scoped_token(login) else text
 
     _collect_rl = RateLimiter(limit=600, window=60)   # per IP/min for /_k/e
     _webhook_rl = RateLimiter(limit=60, window=60)     # per IP/min for the webhook
@@ -650,10 +617,8 @@ def create_app(
     @app.get("/api/me")
     def me(login: str = Auth):
         out = {"login": login, "is_admin": is_admin(login)}
-        if login.startswith(auth.TOKEN_IDENTITY_PREFIX):
-            t = _live_token(login[len(auth.TOKEN_IDENTITY_PREFIX):])
-            out |= {"scope": t.scope if t else "",
-                    "expires_at": utc_iso(t.expires_at) if t else None}
+        if isinstance(login, auth.TokenLogin):
+            out |= {"scope": login.scope, "expires_at": utc_iso(login.expires_at)}
         return out
 
     @app.get("/api/github/repos")
@@ -732,7 +697,14 @@ def create_app(
         with db.session() as s:
             refused = s.query(ApiTokenEvent).filter(ApiTokenEvent.reason != "")
             newest = refused.order_by(ApiTokenEvent.id.desc()).first()
-            rows = s.query(ApiTokenEvent).order_by(ApiTokenEvent.id.desc()).limit(100).all()
+            # The newest of each token and kind, so a noisy token hides nothing.
+            nth = func.row_number().over(
+                partition_by=(ApiTokenEvent.token_name, ApiTokenEvent.reason != ""),
+                order_by=ApiTokenEvent.id.desc())
+            ranked = s.query(ApiTokenEvent.id, nth.label("nth")).subquery()
+            rows = (s.query(ApiTokenEvent).join(ranked, ranked.c.id == ApiTokenEvent.id)
+                    .filter(ranked.c.nth <= TOKEN_EVENTS_SHOWN)
+                    .order_by(ApiTokenEvent.id.desc()).all())
             return {"refused": refused.count(),
                     "last_refused_at": utc_iso(newest.at) if newest else None,
                     "events": [{"id": e.id, "at": utc_iso(e.at), "token": e.token_name,
@@ -1016,7 +988,8 @@ def create_app(
                 # Audit: rare, sensitive, and invisible afterwards (the old URL
                 # is gone). WARNING level so it survives the default log config.
                 logging.warning("app %s (%s): repo_url changed by %s: %s -> %s",
-                                obj.id, obj.name, login, old_url, obj.repo_url)
+                                obj.id, obj.name, login, strip_url_login(old_url),
+                                strip_url_login(obj.repo_url))
             if body.branch is not None:
                 obj.branch = body.branch
             if body.auto_deploy is not None:
@@ -1240,7 +1213,7 @@ def create_app(
     def runtime_status(app_id: int, login: str = Auth):
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login)
-            name, redacted = obj.name, redactor_for(s, obj)
+            name, redacted = obj.name, redactor_for(s, obj, login)
         st = docker.service_status(_service_name(name))
         # A task error is free text from docker and can quote a command or a value.
         return {**st, "errors": [redacted(e) for e in st.get("errors", [])],
@@ -1251,7 +1224,7 @@ def create_app(
     def runtime_logs(app_id: int, tail: int = 200, login: str = Auth):
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login)
-            name, redacted = obj.name, redactor_for(s, obj)
+            name, redacted = obj.name, redactor_for(s, obj, login)
         return {"logs": log_for(login, docker.service_logs(
             _service_name(name), min(max(tail, 10), 1000)), redacted)}
 
@@ -1354,7 +1327,7 @@ def create_app(
             obj = get_app_or_404(app_id, s, login)
             name = obj.name
             redis_on = s.get(AppRedis, app_id) is not None
-            redacted = redactor_for(s, obj) if _is_scoped_token(login) else str
+            redacted = redactor_for(s, obj, login) if _is_scoped_token(login) else str
             cron = []
             for j in s.query(CronJob).filter_by(app_id=app_id).order_by(CronJob.name).all():
                 last = (s.query(CronRun).filter_by(cron_job_id=j.id)
@@ -1373,7 +1346,7 @@ def create_app(
     def worker_logs(app_id: int, worker: str, tail: int = 200, login: str = Auth):
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login)
-            name, redacted = obj.name, redactor_for(s, obj)
+            name, redacted = obj.name, redactor_for(s, obj, login)
         svc = f"koyra-{name}_{worker_service_name(name, worker)}"
         return {"logs": log_for(login, docker.service_logs(svc, min(max(tail, 10), 1000)),
                                 redacted)}
@@ -1394,7 +1367,7 @@ def create_app(
     def cron_run_log(app_id: int, job_id: int, run_id: int, login: str = Auth):
         with db.session() as s:
             _owned_cron_job(app_id, job_id, s, login)
-            redacted = redactor_for(s, s.get(App, app_id))
+            redacted = redactor_for(s, s.get(App, app_id), login)
             r = s.get(CronRun, run_id)
             if r is None or r.cron_job_id != job_id:
                 raise HTTPException(status_code=404, detail="run not found")
@@ -1438,12 +1411,13 @@ def create_app(
         with db.session() as s:
             d = owned_deploy_or_404(deploy_id, s, login)
             return {"status": d.status, "log": log_for(login, d.log or "",
-                                                      redactor_for(s, d.app))}
+                                                      redactor_for(s, d.app, login))}
 
     @app.get("/api/deploys/{deploy_id}/logs")
     def stream_deploy_logs(deploy_id: int, login: str = Auth):
         with db.session() as s:  # authorize once before streaming
-            redacted = redactor_for(s, owned_deploy_or_404(deploy_id, s, login).app)
+            redacted = redactor_for(
+                s, owned_deploy_or_404(deploy_id, s, login).app, login)
 
         def gen():
             sent = 0

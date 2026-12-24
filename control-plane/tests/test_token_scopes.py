@@ -4,6 +4,7 @@ else opens up by accident.
 The three route sets below are written out by hand on purpose. A new route fails
 ``test_every_route_is_classified`` until a person decides which set it is in."""
 import datetime as dt
+import hashlib
 import json
 import sqlite3
 
@@ -449,3 +450,72 @@ def test_short_log_is_not_touched():
     log = "a\n" * 200
     assert app_mod.cut_log(log) == log
     assert json.dumps(app_mod.cut_log("")) == '""'
+
+
+@pytest.mark.parametrize("prefix", ["", "read:", "admin:"])
+def test_no_form_of_a_read_token_has_an_admin_hash(scoped, prefix):
+    """Neither after a rollback (the old release looks up a plain sha256) nor
+    after someone changes the scope column."""
+    token = _token(scoped)["token"]
+    with scoped["db"].session() as s:
+        row = s.query(ApiToken).one()
+        assert row.token_sha256 != hashlib.sha256((prefix + token).encode()).hexdigest()
+        row.scope = "admin"
+        s.commit()
+    assert _bearer(scoped, prefix + token).get("/api/me").status_code == 401
+
+
+def test_a_plain_string_that_looks_like_a_token_has_no_rights():
+    login = auth.TokenLogin("ci", "admin", None, None)
+    assert login == "token:ci" and not isinstance(str(login) + "", auth.TokenLogin)
+
+
+def test_token_calls_do_not_hold_two_connections(scoped):
+    """A second connection taken while a route holds its first can use up the pool."""
+    app_id = _seed(scoped, "one")["app_id"]
+    bot = _bearer(scoped, _token(scoped)["token"])
+    engine, held, worst = scoped["db"].engine, [0], [0]
+
+    def out(*_):
+        held[0] += 1
+        worst[0] = max(worst[0], held[0])
+
+    def back(*_):
+        held[0] -= 1
+    event.listen(engine, "checkout", out)
+    event.listen(engine, "checkin", back)
+    for url in ("/api/apps", f"/api/apps/{app_id}", f"/api/apps/{app_id}/background",
+                f"/api/apps/{app_id}/runtime-logs"):
+        assert bot.get(url).status_code == 200
+    assert worst[0] == 1
+
+
+def test_url_logins_in_cron_commands_and_task_errors_are_hidden(scoped):
+    ids = _seed(scoped, "one")
+    leak = "curl https://svc:s3cretpass@api.example.com/run"
+    scoped["docker"].service_statuses["koyra-one_one"] = {
+        "exists": True, "running": 0, "desired": 1, "errors": [leak],
+        "tasks": [{"state": "Failed", "error": leak}]}
+    with scoped["db"].session() as s:
+        s.get(CronJob, ids["job_id"]).command = leak
+        s.commit()
+    bot = _bearer(scoped, _token(scoped)["token"])
+    for page in ("background", "status"):
+        text_ = bot.get(f"/api/apps/{ids['app_id']}/{page}").text
+        assert "s3cretpass" not in text_ and "https://api.example.com/run" in text_
+
+
+def test_repo_change_logs_no_login(scoped, caplog):
+    op = scoped["as_user"]("operator")
+    a = op.post("/api/apps", json={"name": "z", "repo_url": "https://u:tok-old1@github.com/o/r"}).json()
+    assert op.patch(f"/api/apps/{a['id']}",
+                    json={"repo_url": "https://u:tok-new2@github.com/o/r2"}).status_code == 200
+    assert "https://github.com/o/r2" in caplog.text
+    assert "tok-old1" not in caplog.text and "tok-new2" not in caplog.text
+
+
+def test_new_date_column_uses_a_type_postgres_has():
+    from sqlalchemy.dialects import postgresql, sqlite
+    col = ApiToken.__table__.c.expires_at.type
+    assert col.compile(postgresql.dialect()) == "TIMESTAMP WITH TIME ZONE"
+    assert col.compile(sqlite.dialect()) == "DATETIME"

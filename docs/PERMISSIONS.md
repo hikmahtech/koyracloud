@@ -232,13 +232,16 @@ revoked tokens get 10 tries a minute per client IP. Over the limit is a 429 with
 **Audit.** Each token call writes one line to the control plane's log: token
 name, method, route, status, ids, time taken and client IP, never the token or
 the query string. Refused calls and writes are also stored (`api_token_events`,
-newest 5,000 per token) and shown on the Team page. A refused call from a `read`
+newest 5,000 of each kind per token) and shown on the Team page. A refused call from a `read`
 token means a bug or an attack.
 
-**Known values are hidden in logs, for everyone.** In deploy, runtime, worker and
-cron logs and in task errors, the control plane replaces the app's env values,
-secrets, Redis password and repo login, and its own credentials, with
-`[redacted:NAME]`. It also catches them URL-encoded, in base64 or inside JSON.
+**Known values are hidden in logs.** In deploy, runtime, worker and cron logs and
+in task errors, the control plane replaces the app's secrets, Redis password and
+repo login, and its own credentials, with `[redacted:NAME]`. It also catches them
+URL-encoded, in base64 or inside JSON. Plain env values stay for people and
+`admin` tokens, who can read them anyway. A `read` token gets those hidden too,
+gets `[redacted]` without the name, and never sees a login inside a URL. The same
+full redaction runs on failure emails and on the `notify.on_failure` webhook.
 It is not a guarantee. It misses values shorter than 8 characters, values
 changed since the log was written, values cut in half where a stored log was cut,
 and anything the platform never stored.

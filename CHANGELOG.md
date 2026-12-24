@@ -41,8 +41,10 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 ### Fixed
 
 - **Known values are hidden in logs** — deploy, runtime, worker and cron logs and task errors show
-  `[redacted:NAME]` in place of the app's env values and secrets and the platform's own credentials.
-  Values under 8 characters are not covered (#135).
+  `[redacted:NAME]` in place of the app's secrets and the platform's own credentials. Failure emails
+  and webhooks hide plain env values too. Values under 8 characters are not covered (#135).
+- **Repo logins stay out of the server log** — changing an app's repo URL no longer logs a login that
+  is part of it.
 - **Times are in your local time** — the API now sends every time as UTC with a zone
   (`2026-12-24T10:15:00Z`). It used to send no zone, so the dashboard was off by the viewer's UTC
   offset. Hover shows the zone and UTC. Cron schedules stay in UTC and show the next run in local

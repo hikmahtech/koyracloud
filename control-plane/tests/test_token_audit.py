@@ -219,6 +219,37 @@ def test_old_events_go_per_token(scoped, monkeypatch):
             (1, "other"), (5, "reader"), (6, "reader"), (7, "reader")]
 
 
+def test_a_noisy_token_hides_no_write(scoped, seeded, monkeypatch):
+    monkeypatch.setattr(app_mod, "TOKEN_EVENTS_KEPT", 3)
+    monkeypatch.setattr(app_mod, "TOKEN_EVENTS_SHOWN", 2)
+    boss, bot = _bearer(scoped, _token(scoped, "ci", "admin")), _bearer(scoped, _token(scoped))
+    assert boss.put(f"/api/apps/{seeded['app_id']}/env", json=[]).status_code == 200
+    for _ in range(6):
+        boss.get("/api/tokens")
+        bot.get("/api/waitlist")
+    events = scoped["as_user"]("operator").get("/api/tokens/events").json()["events"]
+    assert [(e["token"], e["method"]) for e in events] == [
+        ("reader", "GET"), ("ci", "GET"), ("reader", "GET"), ("ci", "GET"), ("ci", "PUT")]
+
+
+def test_failure_email_and_webhook_hide_known_values(scoped, seeded, monkeypatch):
+    from koyracloud import deployer as dep
+    log, gone = _leaky_log(scoped["settings"])
+    sent = []
+    monkeypatch.setattr(dep.httpx, "post", lambda url, json, timeout: sent.append(json))
+    d = dep.Deployer(scoped["settings"], scoped["docker"], CryptoBox(scoped["settings"].secret_key))
+    with scoped["db"].session() as s:
+        s.get(Deploy, seeded["deploy_id"]).log = log
+        s.commit()
+    hide = d._hide_known(scoped["db"], seeded["app_id"])
+    d._post_failure_webhook(scoped["db"], seeded["deploy_id"], "https://hook", "app-a", hide(log))
+    assert "listening on 8000" in sent[0]["log_tail"]
+    for value in gone:
+        assert value not in json.dumps(sent[0]), value
+    # If the values cannot be read, the text does not go out at all.
+    assert gone[0] not in d._hide_known(scoped["db"], 999_999)(log)
+
+
 def test_a_failed_event_write_does_not_break_the_call(scoped, monkeypatch):
     bot = _bearer(scoped, _token(scoped))
     ApiTokenEvent.__table__.drop(scoped["db"].engine)
@@ -264,14 +295,20 @@ def test_known_values_are_hidden_from_everyone(scoped, seeded, monkeypatch):
     urls = [p.format(**seeded) for p in sorted(auth.LOG_ROUTES)]
     urls.append(f"/api/apps/{seeded['app_id']}/status")
     stream = f"/api/deploys/{seeded['deploy_id']}/logs"
+    env_forms = [v for v in gone if v in (ENV_VALUE, quote(ENV_VALUE, safe=""),
+                                          base64.b64encode(ENV_VALUE.encode()).decode().rstrip("="))]
     for who, extra in ((op, [stream]), (boss, [stream]),
                        (bot, [f"/api/apps/{seeded['app_id']}/background"])):
         for url in urls + extra:
             r = who.get(url)
             assert r.status_code == 200, url
-            assert "[redacted:PLAIN]" in r.text, url
+            # People can read plain env values on the Env tab, so theirs stay.
+            # A read token gets no name either: it may not list secrets.
+            assert ("[redacted]" if who is bot else "[redacted:") in r.text, url
+            assert who is not bot or "[redacted:" not in r.text, url
             for value in gone:
-                assert value not in r.text, (url, value)
+                shown = who is not bot and value in env_forms
+                assert (value in r.text) == shown, (url, value)
             if "background" not in url:
                 assert "listening on 8000" in r.text, url    # short values stay
     st = op.get(f"/api/apps/{seeded['app_id']}/status").json()

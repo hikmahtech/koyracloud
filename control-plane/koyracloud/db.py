@@ -102,7 +102,9 @@ class Database:
                     # Runs once, with the column: tokens made before scopes were
                     # all admin tokens. A later row with no scope stays refused.
                     conn.execute(text("UPDATE api_tokens SET scope = 'admin'"))
-            for col, typ in (("expires_at", "DATETIME"),
+            # DATETIME on SQLite; Postgres has no such type.
+            when = Base.metadata.tables["api_tokens"].c.expires_at.type.compile(self.engine.dialect)
+            for col, typ in (("expires_at", when),
                              ("app_ids", "TEXT DEFAULT '' NOT NULL")):
                 if col not in t_cols:
                     with self.engine.begin() as conn:

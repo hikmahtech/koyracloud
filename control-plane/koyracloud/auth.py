@@ -6,6 +6,7 @@ allowlist and session encode/decode are pure and unit-tested. A dev-login bypass
 """
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import secrets
 
@@ -51,6 +52,24 @@ TOKEN_SCOPES: dict[str, frozenset[tuple[str, str]]] = {
         ("GET", "/api/deploys/{deploy_id}/log"),
     }),
 }
+
+
+class TokenLogin(str):
+    """The identity ``token:<name>`` with what the token may do, as checked when
+    the request came in. Carrying it saves a database lookup at every check: one
+    made while a route holds its own connection can use up the pool. The same
+    text as a plain ``str`` has no rights."""
+    scope: str
+    app_ids: frozenset[int] | None   # None = every app
+    expires_at: dt.datetime | None
+
+    def __new__(cls, name: str, scope: str, app_ids: frozenset[int] | None,
+                expires_at: dt.datetime | None) -> "TokenLogin":
+        self = super().__new__(cls, TOKEN_IDENTITY_PREFIX + name)
+        self.scope, self.app_ids, self.expires_at = scope, app_ids, expires_at
+        return self
+
+
 # Each call to these runs docker or returns a lot of text, so they have their own,
 # lower limit for scoped tokens.
 LOG_ROUTES = frozenset({
@@ -143,13 +162,14 @@ def new_api_token() -> str:
 
 
 def hash_api_token(token: str, scope: str = ADMIN_SCOPE) -> str:
-    """What the database stores. The scope is part of the hash for every scope
-    but admin, so a changed ``scope`` column cannot promote a token, and a
+    """What the database stores. A scoped token is hashed with its scope and with
+    another function, so no string a caller can send has an admin hash equal to
+    it. A changed ``scope`` column therefore cannot promote a token, and a
     release from before scopes (which made every token an admin) does not know
-    a scoped token after a rollback."""
-    if scope != ADMIN_SCOPE:
-        token = f"{scope}:{token}"
-    return hashlib.sha256(token.encode()).hexdigest()
+    it after a rollback."""
+    if scope == ADMIN_SCOPE:
+        return hashlib.sha256(token.encode()).hexdigest()
+    return hashlib.sha512(f"{scope}:{token}".encode()).hexdigest()[:64]
 
 
 def bearer_token(authorization: str | None) -> str | None:
