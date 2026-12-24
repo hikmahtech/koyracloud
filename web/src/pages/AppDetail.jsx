@@ -6,7 +6,7 @@ import {
   getEnv, putEnv, listSecretKeys, putSecret, deleteSecret,
   listDomains, addDomain, setPrimaryDomain, deleteDomain, verifyDomain, getConfig,
   getStatus, getRuntimeLogs, getUptime, getAnalytics, setAnalytics,
-  getNotify, setNotify, listMembers, addMember, removeMember,
+  getNotify, setNotify, listMembers, addMember, removeMember, setOwner, forgetLocalData, listAllowedUsers, getMe,
   getBackground, getWorkerLogs, getCronRuns, getCronRunLog, runCronNow,
 } from "../api";
 import { StatusBadge } from "./AppsList";
@@ -832,7 +832,69 @@ function NotifyCard({ id }) {
   );
 }
 
+export function LocalData({ app }) {
+  const qc = useQueryClient();
+  const forget = useMutation({
+    mutationFn: () => forgetLocalData(app.id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["app"] }),
+  });
+  if (!app.local_node) return null;
+  const dirs = app.local_dirs.join(", ");
+  return (
+    <div className="card p-6 space-y-3">
+      <div className="text-sm font-medium">Data on {app.local_node}</div>
+      <p className="text-xs text-[var(--color-muted)]">
+        <span className="mono">{dirs}</span> is on this node’s own disk and is not backed up by koyracloud. A deploy
+        that would start the app without it is refused. Press Forget only after you have copied the files elsewhere
+        or no longer need them. They stay on the node, but the next deploy can start without them.
+      </p>
+      <button className="btn text-sm" disabled={forget.isPending} onClick={() => {
+        if (confirm(`Allow deploys without ${dirs}? The app may then start without this data.`)) forget.mutate();
+      }}>{forget.isPending ? "Saving…" : "Forget"}</button>
+      <MutError mut={forget} fallback="Nothing was changed" />
+    </div>
+  );
+}
+
+export function OwnerForm({ id, owner }) {
+  const qc = useQueryClient();
+  const team = useQuery({ queryKey: ["allowed-users"], queryFn: listAllowedUsers });
+  const [login, setLogin] = useState("");
+  const save = useMutation({
+    mutationFn: () => setOwner(id, login),
+    onSuccess: () => {
+      setLogin("");
+      for (const k of ["members", "notify", "app"]) qc.invalidateQueries({ queryKey: [k, id] });
+      qc.invalidateQueries({ queryKey: ["apps"] });
+    },
+  });
+  const people = [...(team.data?.admins || []), ...(team.data?.members || []).map((m) => m.login)]
+    .filter((l) => l.toLowerCase() !== (owner || "").toLowerCase());
+  return (
+    <div className="border-t border-[var(--color-line)] pt-3 space-y-2">
+      <label htmlFor="new-owner" className="text-sm font-medium">Owner</label>
+      <p className="text-xs text-[var(--color-muted)]">
+        Hand this app to someone else. The old owner loses access, unless they are an admin or a member. A private
+        repo is then cloned with the new owner’s GitHub access. The address for email alerts does not change.
+      </p>
+      {team.isError && <LoadError query={team} what="the team" />}
+      <form className="flex gap-2" onSubmit={(e) => {
+        e.preventDefault();
+        if (login && confirm(`Make @${login} the owner of this app?`)) save.mutate();
+      }}>
+        <select id="new-owner" className="input mono" value={login} onChange={(e) => setLogin(e.target.value)}>
+          <option value="">{owner ? `@${owner} (now)` : "no owner"}</option>
+          {people.map((l) => <option key={l} value={l}>@{l}</option>)}
+        </select>
+        <button className="btn text-sm shrink-0" disabled={!login || save.isPending}>{save.isPending ? "Saving…" : "Transfer"}</button>
+      </form>
+      <MutError mut={save} fallback="The owner was not changed" />
+    </div>
+  );
+}
+
 function MembersCard({ id }) {
+  const me = useQuery({ queryKey: ["me"], queryFn: getMe });
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["members", id], queryFn: () => listMembers(id) });
   const { data } = q;
@@ -867,6 +929,7 @@ function MembersCard({ id }) {
       </form>
       <MutError mut={add} fallback="Member was not added" />
       <MutError mut={remove} fallback="Member was not removed" />
+      {me.data?.is_admin && data && <OwnerForm id={id} owner={data.owner_login} />}
     </div>
   );
 }
@@ -991,6 +1054,7 @@ function SettingsTab({ id, app }) {
 
       <NotifyCard id={id} />
 
+      <LocalData app={app} />
       <MembersCard id={id} />
 
       <div className="card p-6 border-[rgba(255,107,107,0.3)]">

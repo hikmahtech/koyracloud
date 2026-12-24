@@ -136,6 +136,45 @@ Traefik isn't routing it: confirm Traefik is attached to `traefik_public`
 points at the edge node. The example edge in
 `deploy/examples/traefik-stack.yml` satisfies all of it.
 
+## An app with SQLite fails with `disk I/O error`
+
+Its database is under `persist:`, so it is on the NFS. After a short network fault the NFS client can
+lose the open file, and every query fails until the app restarts. Restart it now with
+`docker service update --force koyra-<app>_<app>`. To stop it happening again, move the data off
+the NFS:
+
+### Move an app's data to its node
+
+`persist_local:` keeps a directory on the disk of the node the app is pinned to. koyracloud does not
+back that disk up, so plan a copy of your own. It needs an instance with an NFS server; without one,
+`persist:` is already on the node's own disk.
+
+1. In the app's **Settings**, turn on **Pin to node** and deploy once. The page then shows the node.
+2. In `.paas/app.yaml`, move the directory from `persist:` to `persist_local:` and push. koyracloud
+   refuses this deploy, because the files are still on the NFS, and its log prints the command that
+   copies them. The app keeps running as before.
+3. Stop the app: `docker service scale koyra-<app>_<app>=0`, and the same for each worker.
+4. Run the printed command on the node, and go on only when it says `COPIED`. `NOT COPIED` means the
+   node already has files there: look at which copy is right before you remove one.
+5. Rename the old folder on the NFS, for example `data` to `data.old`. It is your backup.
+6. Deploy again. This also starts the app.
+
+koyracloud remembers the node. It refuses a later deploy that would start the app without these files:
+on another node, from an older commit, or with the key removed. To move the data back to the NFS:
+
+1. Stop the app and copy the files from the volume to `<KOYRA_NFS_BASE>/<app>/<directory>`. If the node
+   is lost, put your own backup there.
+2. Press **Forget** in the app's Settings.
+3. Move the directory back to `persist:` and deploy.
+
+To change the node, do this first, and then move the data again from there.
+
+Cron jobs run in a container of their own and see neither `persist:` nor `persist_local:` files. A cron
+job that backs up the directory would save an empty one, so do that in a worker or on the node.
+
+Deleting an app leaves its volume (`koyra-<app>_koyra-local-…`) on the node. Remove it there with
+`docker volume rm` when you no longer need the data.
+
 ## Still stuck?
 
 `docker service logs koyracloud_control-plane --tail 100` usually names the

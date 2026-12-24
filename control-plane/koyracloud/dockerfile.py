@@ -79,9 +79,9 @@ def render_dockerfile(manifest: Manifest, base_image: str,
         "COPY . /app",
     ]
     lines += [f"RUN {step}" for step in manifest.build]
-    # persist dirs are NFS-mounted at runtime; create them so the mount has a
+    # persist dirs are mounted at runtime; create them so the mount has a
     # target and non-persisted runs still work.
-    lines += [f"RUN mkdir -p /app/{d}" for d in manifest.persist]
+    lines += [f"RUN mkdir -p /app/{d}" for d in [*manifest.persist, *manifest.persist_local]]
 
     if manifest.runtime == "static":
         if manifest.static_dir:

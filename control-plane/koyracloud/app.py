@@ -17,6 +17,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from sqlalchemy import func, or_
+from sqlalchemy.orm import object_session
 
 from koyracloud import (analytics, audit, auth, github, metrics as kmetrics, monitor,
                         notifier, redact, redisbus, scheduler, webhooks)
@@ -29,7 +30,7 @@ from koyracloud.deployer import (ACTIVE_STATUSES, LIVE_IMAGE, Deployer, _aware, 
                                  is_in_flight, snapshot_active_deploys)
 from koyracloud.docker_ctl import (LOG_CUT_NOTICE, CLIDockerControl, DockerControl,
                                    DockerUnavailable)
-from koyracloud.models import (AllowedUser, ApiToken, ApiTokenEvent, App, AppAnalytics, AppMember,
+from koyracloud.models import (AllowedUser, ApiToken, ApiTokenEvent, App, AppAnalytics, AppLocalData, AppMember,
                                 AppNotify, AppPin, AppRedis, CronJob, CronRun, Deploy,
                                 Domain, DomainCert, EnvVar, Hit, Secret, User,
                                 Waitlist)
@@ -357,12 +358,17 @@ def create_app(
     AdminAuth = Depends(current_admin)
     HumanAdminAuth = Depends(current_human_admin)
 
+    def is_owner(obj: App, login: str) -> bool:
+        # GitHub logins ignore case, and an owner who has not signed in yet is
+        # stored the way the admin typed it.
+        return (obj.owner_login or "").lower() == login.lower()
+
     def can_see(obj: App, login: str) -> bool:
         """Owner, admin, or a member (teammate) of the app. A scoped token sees
         the apps on its list and nothing else."""
         if _is_scoped_token(login):
             return login.app_ids is None or obj.id in login.app_ids
-        return (obj.owner_login == login or is_admin(login)
+        return (is_owner(obj, login) or is_admin(login)
                 or any(m.login == login.lower() for m in obj.members))
 
     def visible_apps(s, login: str):
@@ -372,7 +378,8 @@ def create_app(
         if _is_scoped_token(login):
             return q if login.app_ids is None else q.filter(App.id.in_(login.app_ids))
         member_of = s.query(AppMember.app_id).filter(AppMember.login == login.lower())
-        return q.filter(or_(App.owner_login == login, App.id.in_(member_of)))
+        return q.filter(or_(func.lower(App.owner_login) == login.lower(),
+                            App.id.in_(member_of)))
 
     def get_app_or_404(app_id: int, s, login: str, manage: bool = False) -> App:
         obj = s.get(App, app_id)
@@ -381,7 +388,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="app not found")
         # Members operate the app; deleting it or changing who is on it stays
         # with the owner (and admins).
-        if manage and obj.owner_login != login and not is_admin(login):
+        if manage and not is_owner(obj, login) and not is_admin(login):
             raise HTTPException(status_code=403, detail="only the app owner can do that")
         return obj
 
@@ -641,7 +648,7 @@ def create_app(
             logging.warning("sign-in refused: %s is not on the allowlist", login)
             raise HTTPException(status_code=403, detail=f"{login} is not allowed")
         with db.session() as s:
-            u = s.query(User).filter_by(github_login=login).first()
+            u = github.find_user(s, login)
             if u is None:
                 u = User(github_login=login)
                 s.add(u)
@@ -649,6 +656,9 @@ def create_app(
                 # A GitHub App token: keep it (encrypted) to list + clone the
                 # repos this user installed the App on.
                 github.store_token(u, tok, crypto)
+            s.flush()   # one person, one row: this one has the newest token
+            s.query(User).filter(func.lower(User.github_login) == login.lower(),
+                                 User.id != u.id).delete()
             s.commit()
         resp = RedirectResponse("/")
         resp.set_cookie(auth.SESSION_COOKIE,
@@ -850,6 +860,8 @@ def create_app(
         out.primary_host = primary.host if primary else None
         out.pinned = obj.pin is not None
         out.pinned_node = (obj.pin.node or None) if obj.pin else None
+        if local := object_session(obj).get(AppLocalData, obj.id):
+            out.local_node, out.local_dirs = local.node, json.loads(local.dirs)
         return out
 
     from urllib.parse import urlparse
@@ -1114,6 +1126,7 @@ def create_app(
             # no cron jobs/runs or Redis credential are orphaned.
             for j in s.query(CronJob).filter_by(app_id=app_id).all():
                 s.delete(j)   # cascades its CronRun history
+            s.query(AppLocalData).filter_by(app_id=app_id).delete()
             ar = s.get(AppRedis, app_id)
             redis_user = ar.username if ar else ""
             if ar:
@@ -1351,6 +1364,56 @@ def create_app(
             if not s.query(AppMember).filter_by(app_id=obj.id, login=member.lower()).delete():
                 raise HTTPException(status_code=404, detail="no member with that login")
             s.commit()
+
+    @app.put("/api/apps/{app_id}/owner")
+    def set_owner(app_id: int, body: AllowedUserIn, login: str = HumanAdminAuth):
+        """Hand an app to someone else (#80). The previous owner keeps no access,
+        unless they are an admin or are added as a member."""
+        target = body.login.lower()
+        if not access_allowed(target):
+            raise HTTPException(status_code=422, detail=(
+                f"@{target} cannot sign in here yet. Invite them on the Team page first"))
+        with db.session() as s:
+            obj = get_app_or_404(app_id, s, login, manage=True)
+            # Their own spelling, once they have signed in.
+            user = github.find_user(s, target)
+            target = user.github_login if user else target
+            old = obj.owner_login
+            obj.owner_login = target
+            if obj.notify:
+                obj.notify.owner_login = target
+            s.query(AppMember).filter_by(app_id=obj.id, login=target.lower()).delete()
+            s.commit()
+            # Audit, like a changed repo_url: rare, and the old value is gone.
+            logging.warning("app %s (%s): owner changed by %s: %s -> %s",
+                            obj.id, obj.name, login, old, target)
+        return {"owner_login": target}
+
+    @app.delete("/api/apps/{app_id}/local-data", status_code=204)
+    def forget_local_data(app_id: int, login: str = Auth):
+        """Let the app be deployed without its persist_local files (#109). The files
+        stay on the node; the record that protects them goes, and the pin's node with
+        it, so that the app can start elsewhere."""
+        if login.startswith(auth.TOKEN_IDENTITY_PREFIX):
+            raise HTTPException(status_code=403, detail="sign in to do that")
+        with db.session() as s:
+            get_app_or_404(app_id, s, login, manage=True)
+        # Under the deploy lock: a running deploy would write the record again.
+        with deployer.exclusive(app_id) as free:
+            if not free:
+                raise HTTPException(status_code=409, detail=(
+                    "a deploy of this app is running. Wait for it to end, then try again"))
+            with db.session() as s:
+                obj = get_app_or_404(app_id, s, login, manage=True)
+                rec = s.get(AppLocalData, app_id)
+                if rec is None:
+                    raise HTTPException(status_code=404, detail="this app has no data on a node")
+                logging.warning("app %s (%s): local data on %s (%s) forgotten by %s",
+                                obj.id, obj.name, rec.node, rec.dirs, login)
+                s.delete(rec)
+                if obj.pin:
+                    obj.pin.node = ""
+                s.commit()
 
     @app.get("/api/apps/{app_id}/notify")
     def get_notify(app_id: int, login: str = Auth):

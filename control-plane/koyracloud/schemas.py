@@ -102,6 +102,8 @@ class AppOut(BaseModel):
     pinned: bool = False
     pinned_node: str | None = None  # recorded node once learned (null until then)
     owner_login: str = ""
+    local_node: str | None = None   # holds the persist_local directories
+    local_dirs: list[str] = []
 
     model_config = {"from_attributes": True}
 

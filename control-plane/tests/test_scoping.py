@@ -187,3 +187,29 @@ def test_admin_can_add_members_to_any_app(scoped):
     assert operator.get(f"/api/apps/{app_id}/members").json()["members"] == ["bob"]
     assert scoped["as_user"]("bob").get(f"/api/apps/{app_id}").status_code == 200
     assert operator.put(f"/api/apps/{app_id}/members", json={"login": "not a login!"}).status_code == 422
+
+
+def test_admin_hands_an_app_to_another_user(scoped):
+    """#80. The new owner is matched whatever the case of their GitHub login."""
+    scoped["invite"]("alice")
+    scoped["invite"]("bob")
+    alice, bob, operator = (scoped["as_user"](n) for n in ("alice", "Bob", "operator"))
+    app_id = _mkapp(alice, "alice-app")
+    url = f"/api/apps/{app_id}/owner"
+    assert alice.put(f"/api/apps/{app_id}/members", json={"login": "bob"}).status_code == 204
+
+    assert alice.put(url, json={"login": "bob"}).status_code == 403       # admins only
+    r = operator.put(url, json={"login": "carol"})                        # cannot sign in
+    assert r.status_code == 422 and "Invite them" in r.json()["detail"]
+    assert operator.put("/api/apps/999/owner", json={"login": "bob"}).status_code == 404
+
+    assert operator.put(url, json={"login": "BOB"}).status_code == 200
+    # bob is the owner, no longer a member as well, and can manage the app.
+    listing = bob.get(f"/api/apps/{app_id}/members").json()
+    assert listing["owner_login"].lower() == "bob" and listing["members"] == []
+    assert [a["name"] for a in bob.get("/api/apps").json()] == ["alice-app"]
+    assert bob.get(f"/api/apps/{app_id}/notify").json()["owner_login"].lower() == "bob"
+    assert bob.put(f"/api/apps/{app_id}/members", json={"login": "dave"}).status_code == 204
+    # alice is out.
+    assert alice.get(f"/api/apps/{app_id}").status_code == 404
+    assert alice.get("/api/apps").json() == []

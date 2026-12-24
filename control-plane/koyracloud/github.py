@@ -12,8 +12,9 @@ import datetime as dt
 import logging
 
 import httpx
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
 from koyracloud import auth
 from koyracloud.config import Settings
@@ -68,6 +69,14 @@ def _save_refreshed(db: Database, crypto: CryptoBox, login: str, tok: dict) -> N
                   "when this access token expires, until they sign out and back in", login)
 
 
+def find_user(s: Session, login: str) -> User | None:
+    """A user, whatever the case of the login. Older versions could store one person
+    twice after a rename: then the row that is connected, and spelled like this."""
+    return (s.query(User).filter(func.lower(User.github_login) == login.lower())
+            .order_by((User.github_token_encrypted != "").desc(),
+                      (User.github_login == login).desc(), User.id.desc()).first())
+
+
 def user_token(db: Database, crypto: CryptoBox, settings: Settings, login: str,
                client: httpx.Client | None = None) -> str:
     """The user's current GitHub token, refreshed first if it is about to
@@ -77,9 +86,10 @@ def user_token(db: Database, crypto: CryptoBox, settings: Settings, login: str,
     if not login:
         return ""
     with db.session() as s:
-        u = s.query(User).filter_by(github_login=login).first()
+        u = find_user(s, login)
         if u is None or not u.github_token_encrypted:
             return ""
+        login = u.github_login   # the save below matches it exactly
         exp = u.github_token_expires_at
         if exp is not None and exp.tzinfo is None:
             exp = exp.replace(tzinfo=dt.timezone.utc)  # SQLite hands back naive

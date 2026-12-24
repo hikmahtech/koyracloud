@@ -7,6 +7,12 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Added
 
+- **Keep an app's data on its node** — `persist_local:` in the manifest stores a directory on the
+  disk of the node the app is pinned to, for SQLite and other files that NFS cannot hold safely. A
+  deploy that would start without its existing data is refused, until someone presses Forget in
+  Settings (#109).
+- **Hand an app to another user** — an admin can change the owner on the Settings tab, or with
+  `PUT /api/apps/{id}/owner` (#80).
 - **Read-only MCP server** — `mcp/server.py` lets Claude Code or another AI client see apps, deploys,
   cron runs and logs with a `read` token. It cannot change anything and refuses admin tokens. Log
   text is cleaned, masked, cut to 12,000 characters and marked as untrusted, and the three log tools

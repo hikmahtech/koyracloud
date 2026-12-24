@@ -163,7 +163,8 @@ apps can opt in to pinning — see [ARCHITECTURE.md](docs/ARCHITECTURE.md)).
   `workflow_run` so repos with CI deploy only after it passes.
 - **Secrets encrypted at rest** (Fernet), injected at run time.
 - **Live build/deploy logs** (SSE), deploy history, one-click rollback.
-- **Persistent storage** via manifest `persist:` dirs.
+- **Persistent storage** via manifest `persist:` dirs, or `persist_local:` for SQLite, which
+  should not live on NFS.
 - **Background workers, cron & a Redis bus** — declare `workers:`, `cron:` and
   `redis: true` in the manifest: always-on workers, scheduled jobs (with run history),
   and a per-app-isolated Redis to pass events between them — all from the same repo.

@@ -182,7 +182,9 @@ via `/api/apps/{id}/members`). Members operate the app (deploy, env, secrets,
 domains, logs); deleting it, changing its members, and changing its repository
 URL is owner/admin only (`get_app_or_404(..., manage=True)` → 403) — repointing
 an app at another repo is how different code reaches a live service, so it sits
-on the owner's side of the line. Anyone else gets 404, never 403,
+on the owner's side of the line. Only a signed-in
+admin can give an app to another owner (`PUT /api/apps/{id}/owner`), and only
+to a login that may sign in. Anyone else gets 404, never 403,
 so app existence isn't leaked. Membership grants nothing platform-wide: a
 member still has to be on the allowlist to sign in at all.
 

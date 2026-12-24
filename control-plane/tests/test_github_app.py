@@ -293,3 +293,26 @@ def test_every_token_failing_fails_the_deploy_and_scrubs_tokens(gh_env):
     assert tried == ["ghu_owner", "ghp_platform"] and status == "failed"
     assert "Repository not found" in log and "GitHub App" in log
     assert "ghu_owner" not in log and "ghp_platform" not in log
+
+
+def test_user_token_finds_and_saves_whatever_the_case(gh_env):
+    """An app's owner can be stored in another case than the login they sign in with."""
+    _seed_user(gh_env, TOKEN, expires_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1))
+    args = gh_env["db"], gh_env["crypto"], gh_env["settings"]
+    assert github.user_token(*args, "TESTER", client=FakeGitHub()) == "ghu_refreshed"
+    fc = FakeGitHub()
+    assert github.user_token(*args, "Tester", client=fc) == "ghu_refreshed"
+    assert fc.posts == []   # the first refresh was saved
+
+
+def test_sign_in_after_a_case_change_keeps_one_user(gh_env, monkeypatch):
+    with gh_env["db"].session() as s:
+        s.add_all([User(github_login="Tester"), User(github_login="TESTER")])
+        s.commit()
+    monkeypatch.setattr(auth, "exchange_code", lambda *a, **k: ("tester", TOKEN))
+    c = _client(gh_env)
+    c.cookies.set(auth.OAUTH_STATE_COOKIE, "xyz")
+    assert c.get("/api/auth/callback?code=abc&state=xyz", follow_redirects=False).status_code == 307
+    with gh_env["db"].session() as s:
+        assert s.query(User).count() == 1
+    assert github.user_token(gh_env["db"], gh_env["crypto"], gh_env["settings"], "tester") == "ghu_live"
