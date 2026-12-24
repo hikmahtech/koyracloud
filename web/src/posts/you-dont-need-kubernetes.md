@@ -25,6 +25,8 @@ In between "brittle hand-written compose files and shell scripts" and "full Kube
 
 Swarm gets unfairly dismissed because it doesn't scale to Google. But you're not Google. You have a homelab. The relevant question isn't "which scales further," it's "which is the least machinery that solves my actual problem." For one trusted operator, Swarm wins on every axis that matters: setup time, cognitive load, and the number of things that can wake you up.
 
+For the comparison in detail, with sources, read [Docker Swarm vs Kubernetes for a homelab](/blog/docker-swarm-vs-kubernetes-homelab). If you have heard that Swarm is abandoned, read [Is Docker Swarm dead?](/blog/is-docker-swarm-dead)
+
 ## The thin layer that closes the gap
 
 Swarm gives you orchestration, but it doesn't give you the *PaaS loop*. You still need to clone repos, build images, wire up Traefik routes and certificates, manage a registry, inject secrets, handle rollbacks. That's the layer koyracloud adds ([what a self-hosted PaaS on Docker Swarm is](/blog/self-hosted-paas-docker-swarm)) — a single control-plane service that sits on top of your Swarm and turns it into a "connect a repo and it deploys" platform:
@@ -43,7 +45,7 @@ Commit that, connect the repo, and koyracloud builds a per-app image, pushes it 
 
 ## When you *should* reach for Kubernetes
 
-To be fair to the other side: if you're running untrusted multi-tenant workloads, need real autoscaling under spiky load, have multiple teams that need namespace-level RBAC and isolation, or you're operating at a scale where a dedicated platform team is justified — Kubernetes earns its complexity. koyracloud deliberately doesn't do those things; it's single-operator, trusted-code, internal-apps by design, and the non-goals list says so plainly.
+To be fair to the other side: if you're running untrusted multi-tenant workloads, need real autoscaling under spiky load, have multiple teams that need namespace-level RBAC and isolation, or you're operating at a scale where a dedicated platform team is justified — Kubernetes earns its complexity. koyracloud deliberately doesn't do those things; it's single-operator, trusted-code, internal-apps by design, and the non-goals list says so plainly. If you do want Kubernetes at home, k3s is the light way in: [Docker Swarm vs k3s for a homelab](/blog/docker-swarm-vs-k3s) compares the two.
 
 But that's not most homelabs, and it's not most small studios running a dozen client apps. For them, the honest answer to "do I need Kubernetes to self-host my apps?" is no. You need a Swarm and a thin layer on top of it — and you can have the whole thing running in an afternoon.
 

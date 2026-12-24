@@ -287,7 +287,9 @@ copyright holder — see [LICENSING.md](LICENSING.md).
 The koyracloud.com blog is prerendered at image-build time (`web/prerender.js`). If the
 `PAYLOAD_URL` Docker build arg is set (GitHub repo variable `PAYLOAD_URL`, passed by
 `.github/workflows/ci.yml`), published docs from `${PAYLOAD_URL}/api/posts_koyracloud` are
-merged over the files in `web/src/posts` (Payload wins by slug). Unset or unreachable
+merged with the files in `web/src/posts`. If both have a post, the one changed last is used:
+`updated` in `web/src/posts/index.js` against the day Payload saved the doc. So set `updated` when
+you change a file, and copy the file's text to Payload before you edit the post there. Unset or unreachable
 Payload means the local posts alone, so the build never fails on it. Because the pages are
 baked into the image, a Payload publish goes live only after a rebuild: trigger `ci.yml`
 (`workflow_dispatch` / `repository_dispatch`), whose success auto-deploys. Comments on post

@@ -49,6 +49,9 @@ side projects. Not a multi-tenant public cloud.
 Long-form posts on self-hosting a PaaS, Docker Swarm, and moving apps off managed
 platforms. Index: https://koyracloud.com/blog
 
+- Docker Swarm vs Kubernetes for a homelab — what each makes you install and maintain, where Kubernetes wins, how to decide: https://koyracloud.com/blog/docker-swarm-vs-kubernetes-homelab
+- Docker Swarm vs k3s for a homelab — the same app on both, tested, with requirements and upkeep: https://koyracloud.com/blog/docker-swarm-vs-k3s
+- Is Docker Swarm dead? No, but read this before you build on it — release-note evidence, what Swarm no longer gets, the risk for a homelab: https://koyracloud.com/blog/is-docker-swarm-dead
 - I built my own Vercel in a month — here's the architecture: https://koyracloud.com/blog/building-koyracloud-in-public
 - Deploy a FastAPI + React app to your homelab: https://koyracloud.com/blog/deploy-fastapi-react-homelab
 - You don't need Kubernetes to self-host your apps: https://koyracloud.com/blog/you-dont-need-kubernetes
