@@ -47,6 +47,10 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **A locked database no longer ends a deploy** — log lines and status changes that cannot be written
+  are kept and written again, for up to a minute (#123).
+- **Deploys warn about a missing health check** — without one, a redeploy can cause a short outage.
+  The deploy log says how to add it, also for apps with their own Dockerfile (#144).
 - **"Unknown" instead of "offline"** — when docker does not answer, the API says 503 and the dashboard
   shows "unknown". Before, every app looked offline and its workers seemed gone. A deploy keeps
   waiting instead of failing (#91).

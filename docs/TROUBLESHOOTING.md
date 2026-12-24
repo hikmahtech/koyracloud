@@ -95,10 +95,33 @@ internal registry relies on. A daemon hardened to disable that needs
 every node.
 
 **`database is locked` in the deploy log**
-The control-plane SQLite is on a network filesystem. It must live on the
-control node's LOCAL disk (`KOYRA_DB_DIR`); WAL mode is unsupported on NFS.
-Migration runbook: [`DISASTER-RECOVERY.md`](DISASTER-RECOVERY.md) § "Moving the
+Something else held the database for longer than a minute. The control plane
+retries a short lock by itself. Two causes are known:
+
+- A script or a person reads or writes the SQLite file directly while a deploy
+  runs. Use the API instead.
+- The file is on a network filesystem. It must be on the control node's LOCAL
+  disk (`KOYRA_DB_DIR`), because WAL mode does not work on NFS.
+
+Then deploy again. Runbook for the move: [`DISASTER-RECOVERY.md`](DISASTER-RECOVERY.md) § "Moving the
 DB off NFS".
+
+**The app gives a 502 or 504 for some seconds after each deploy**
+It has no health check. Swarm then takes the new copy as ready when its process
+starts, not when it answers, and stops the old copy. Add one:
+
+- An app that koyracloud builds from the manifest: `healthcheck: /`, or another
+  path that answers 200.
+- An app with its own Dockerfile: Docker's `HEALTHCHECK`, with a program that is in
+  the image. `node:alpine` has `wget`:
+
+  ```dockerfile
+  HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s \
+    CMD wget -qO /dev/null http://127.0.0.1:3000/ || exit 1
+  ```
+
+  Use the app's own port, and a start period longer than its slowest start.
+  Workers run without this check.
 
 **`sh: 1: tsc: not found` (or vite, drizzle-kit, …) right after `npm ci`.** The
 manifest's `env:` block is passed to the build as build args, so `NODE_ENV:
