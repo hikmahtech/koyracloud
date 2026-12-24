@@ -868,18 +868,20 @@ class Deployer:
                     _retry(lambda: self._save_pin_node(db, app_id, pin_node))
                     emit(f"[koyra] pinned to node {pin_node}")
 
-            render = lambda node: render_stack(
-                manifest,
-                app_name=app_name,
-                image=image,
-                env_overrides=env_overrides,
-                secret_values=secret_values,
-                settings=self.settings,
-                hosts=hosts or None,
-                analytics_site=analytics_site,
-                redis_url=redis_url,
-                pin_node=node,
-            )
+            def render(node: str) -> dict:
+                return render_stack(
+                    manifest,
+                    app_name=app_name,
+                    image=image,
+                    env_overrides=env_overrides,
+                    secret_values=secret_values,
+                    settings=self.settings,
+                    hosts=hosts or None,
+                    analytics_site=analytics_site,
+                    redis_url=redis_url,
+                    pin_node=node,
+                )
+
             stack = render(pin_node)
             if manifest.replicas > 1 and self.settings.app_node:
                 emit(f"[koyra] warning: every app on this instance is placed on node "
