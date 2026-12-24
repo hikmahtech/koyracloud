@@ -28,7 +28,7 @@ _GO_DEFAULT_BUILD = f"CGO_ENABLED=0 go build -o {_GO_BINARY} ."
 # `docker build --build-arg` on an undeclared name is a warning, not an error —
 # so without this the deployer's args were passed and silently dropped, and a
 # VITE_*/NEXT_PUBLIC_* set in the UI never made it into the bundle.
-_ARG_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+ARG_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _arg_lines(build_args: dict | None) -> list[str]:
@@ -36,7 +36,7 @@ def _arg_lines(build_args: dict | None) -> list[str]:
     env var. Names are user-supplied (manifest env + the app's env vars), so
     anything that isn't a plain identifier is dropped — a newline in a key
     would otherwise inject instructions into the Dockerfile we generate."""
-    return [f"ARG {k}" for k in sorted(build_args or {}) if _ARG_NAME.match(k)]
+    return [f"ARG {k}" for k in sorted(build_args or {}) if ARG_NAME.fullmatch(k)]
 
 
 def _render_go_dockerfile(manifest: Manifest, build_args: dict | None = None) -> str:

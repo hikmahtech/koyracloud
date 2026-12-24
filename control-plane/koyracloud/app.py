@@ -34,7 +34,7 @@ from koyracloud.models import (AllowedUser, ApiToken, ApiTokenEvent, App, AppAna
                                 Waitlist)
 from koyracloud.schemas import (AllowedUserIn, ApiTokenIn, AppCreate, AppOut, AppUpdate,
                                 DeployOut, DeployTrigger, DnsRecord, DomainIn,
-                                DomainOut, EnvVarIn, NotifyIn, RollbackRequest, SecretIn,
+                                DomainOut, EnvVarIn, AnalyticsIn, NotifyIn, RollbackRequest, SecretIn,
                                 WaitlistIn, strip_url_login, utc_iso)
 from koyracloud.stack_render import auto_subdomain, worker_service_name
 
@@ -149,13 +149,18 @@ def create_app(
         else:
             deployer.run_deploy(db, deploy_id)
 
-    def launch_cron(cron_job_id: int) -> None:
-        args = (db, docker, settings, crypto, cron_job_id)
+    def launch_cron(cron_job_id: int) -> int | None:
+        """Start a cron job now. The run is recorded before this returns its id;
+        None means there was nothing to run."""
+        opened = scheduler.open_run(db, settings, crypto, cron_job_id)
+        if opened is None:
+            return None
+        args = (db, docker, settings, cron_job_id, *opened, notify_event)
         if run_async:
-            threading.Thread(target=scheduler.launch, args=args,
-                             kwargs={"on_event": notify_event}, daemon=True).start()
+            threading.Thread(target=scheduler.finish_run, args=args, daemon=True).start()
         else:
-            scheduler.launch(*args, on_event=notify_event)
+            scheduler.finish_run(*args)
+        return opened[0]
 
     def notify_event(app_id: int, event: str, detail: str = "", topic: str = "deploy") -> bool:
         """Resolve recipient + app info and send an email (fire-and-forget). A
@@ -684,9 +689,10 @@ def create_app(
     def remove_allowed_user(member: str, login: str = HumanAdminAuth):
         with db.session() as s:
             u = s.query(AllowedUser).filter_by(login=member.lower()).first()
-            if u:
-                s.delete(u)
-                s.commit()
+            if u is None:
+                raise HTTPException(status_code=404, detail="no member with that login")
+            s.delete(u)
+            s.commit()
         return Response(status_code=204)
 
     # ----- service tokens (admin-managed; the token is shown once) ---------
@@ -1041,6 +1047,28 @@ def create_app(
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login, manage=True)
             name = obj.name
+        # Under the deploy lock, so no deploy can start the app again meanwhile. One
+        # that waits for the lock finds its row gone and stops.
+        with deployer.exclusive(app_id) as free:
+            if not free:
+                raise HTTPException(status_code=409, detail=(
+                    "a deploy of this app is running. Wait for it to end, then delete the app"))
+            _delete_app(app_id, name, login)
+        return Response(status_code=204)
+
+    def _delete_app(app_id: int, name: str, login: str) -> None:
+        # Stop the app before its row goes. Without the row nobody can see that it
+        # still runs, or try again (#98). A stack that does not exist is no error.
+        try:
+            for _ in docker.remove(f"koyra-{name}"):
+                pass
+        except Exception as e:  # noqa: BLE001
+            print(f"[koyra] could not remove stack koyra-{name}: {e}", flush=True)
+            raise HTTPException(status_code=502, detail=(
+                "the app was not deleted: docker could not remove its services, so it may "
+                "still be running. Try again")) from e
+        with db.session() as s:
+            obj = get_app_or_404(app_id, s, login, manage=True)
             # Background state isn't an App relationship — clean it explicitly so
             # no cron jobs/runs or Redis credential are orphaned.
             for j in s.query(CronJob).filter_by(app_id=app_id).all():
@@ -1055,17 +1083,11 @@ def create_app(
                 t.app_ids = json.dumps([i for i in json.loads(t.app_ids) if i != app_id])
             s.delete(obj)
             s.commit()
-        try:  # best-effort teardown; never block the delete on swarm state
-            for _ in docker.remove(f"koyra-{name}"):
-                pass
-        except Exception:  # noqa: BLE001
-            pass
         if redis_user:  # drop the scoped ACL user from the shared instance
             try:
                 redisbus.drop_user(deployer._get_redis_admin(), redis_user)
-            except Exception:  # noqa: BLE001
-                pass
-        return Response(status_code=204)
+            except Exception as e:  # noqa: BLE001 - its password is gone, so nobody can use it
+                print(f"[koyra:redis] could not remove user {redis_user}: {e}", flush=True)
 
     # ----- env vars -------------------------------------------------------
     @app.get("/api/apps/{app_id}/env", response_model=list[EnvVarIn])
@@ -1080,6 +1102,11 @@ def create_app(
             obj = get_app_or_404(app_id, s, login)
             obj.env_vars.clear()
             s.flush()
+            for item in body:
+                item.key = item.key.strip()   # a pasted "NAME " never reached the build
+            keys = [item.key for item in body]
+            if "" in keys or len(set(keys)) < len(keys):
+                raise HTTPException(status_code=422, detail="each variable needs its own name")
             for item in body:
                 s.add(EnvVar(app_id=obj.id, key=item.key, value=item.value))
             s.commit()
@@ -1097,10 +1124,15 @@ def create_app(
     def put_secret(app_id: int, body: SecretIn, login: str = Auth):
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login)
-            existing = next((x for x in obj.secrets if x.key == body.key), None)
+            body.key = body.key.strip()
+            if not body.key:
+                raise HTTPException(status_code=422, detail="the secret needs a name")
+            # Names were not always trimmed: replace an old "NAME " too.
+            existing = next((x for x in sorted(obj.secrets, key=lambda x: x.key != body.key)
+                             if x.key.strip() == body.key), None)
             token = crypto.encrypt(body.value)
             if existing:
-                existing.value_encrypted = token
+                existing.key, existing.value_encrypted = body.key, token
             else:
                 s.add(Secret(app_id=obj.id, key=body.key, value_encrypted=token))
             s.commit()
@@ -1111,9 +1143,10 @@ def create_app(
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login)
             sec = next((x for x in obj.secrets if x.key == key), None)
-            if sec:
-                s.delete(sec)
-                s.commit()
+            if sec is None:
+                raise HTTPException(status_code=404, detail="no secret with that name")
+            s.delete(sec)
+            s.commit()
         return Response(status_code=204)
 
     # ----- domains --------------------------------------------------------
@@ -1268,7 +1301,8 @@ def create_app(
     def remove_member(app_id: int, member: str, login: str = Auth):
         with db.session() as s:
             obj = get_app_or_404(app_id, s, login, manage=True)
-            s.query(AppMember).filter_by(app_id=obj.id, login=member.lower()).delete()
+            if not s.query(AppMember).filter_by(app_id=obj.id, login=member.lower()).delete():
+                raise HTTPException(status_code=404, detail="no member with that login")
             s.commit()
 
     @app.get("/api/apps/{app_id}/notify")
@@ -1307,11 +1341,11 @@ def create_app(
         return {**data, "enabled": enabled, "snippet": snippet}
 
     @app.put("/api/apps/{app_id}/analytics", status_code=204)
-    def set_analytics(app_id: int, body: dict, login: str = Auth):
+    def set_analytics(app_id: int, body: AnalyticsIn, login: str = Auth):
         with db.session() as s:
             get_app_or_404(app_id, s, login)
             rec = get_or_create_analytics(s, app_id)
-            rec.enabled = bool(body.get("enabled", True))
+            rec.enabled = body.enabled
             s.commit()
         return Response(status_code=204)
 
@@ -1392,8 +1426,10 @@ def create_app(
     def cron_run_now(app_id: int, job_id: int, login: str = Auth):
         with db.session() as s:
             _owned_cron_job(app_id, job_id, s, login)
-        launch_cron(job_id)
-        return {"launched": True}
+        run_id = launch_cron(job_id)
+        if run_id is None:
+            raise HTTPException(status_code=409, detail="nothing to run: this app has no live deploy yet")
+        return {"launched": True, "run_id": run_id}
 
     # ----- deploys --------------------------------------------------------
     @app.get("/api/apps/{app_id}/deploys", response_model=list[DeployOut])
@@ -1487,6 +1523,8 @@ def create_app(
 
         @app.get("/{full_path:path}")
         def spa(full_path: str):
+            if full_path == "api" or full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="not found")
             # Serve a real static file only if it resolves INSIDE web/dist
             # (blocks ../ path traversal); otherwise fall back to the SPA shell.
             # Directory paths (e.g. /blog/<slug>) resolve to their prerendered

@@ -32,7 +32,7 @@ UTCDatetime = Annotated[dt.datetime, PlainSerializer(utc_iso, return_type=str)]
 
 
 def _check_name(v: str) -> str:
-    if not _DNS_LABEL.match(v):
+    if not _DNS_LABEL.fullmatch(v):
         raise ValueError("name must be lowercase letters/digits/hyphens "
                          "(1-40 chars, no leading/trailing hyphen)")
     return v
@@ -59,7 +59,7 @@ def strip_url_login(url: str) -> str:
 
 
 def _check_ref(v: str) -> str:
-    if v.startswith("-") or not _SAFE_REF.match(v):
+    if v.startswith("-") or not _SAFE_REF.fullmatch(v):
         raise ValueError("ref/branch contains unsafe characters")
     return v
 
@@ -114,6 +114,11 @@ class EnvVarIn(BaseModel):
 class SecretIn(BaseModel):
     key: str
     value: str
+
+
+class AnalyticsIn(BaseModel):
+    """No default: a misspelled key used to turn analytics on (#99)."""
+    enabled: bool
 
 
 class NotifyIn(BaseModel):
@@ -207,7 +212,7 @@ class WaitlistIn(BaseModel):
     @classmethod
     def _ve(cls, v: str) -> str:
         v = v.strip().lower()
-        if not _EMAIL.match(v):
+        if not _EMAIL.fullmatch(v):
             raise ValueError("invalid email")
         return v
 
