@@ -958,7 +958,7 @@ def _local_deploy(env, nfs, app_id, dirs="persist_local: [data]\n", **settings):
         s.commit()
         deploy_id = dep.id
     before = len(env["docker"].deployed)
-    Deployer(settings=replace(env["settings"], nfs_base=str(nfs), nfs_server="nas", **settings),
+    Deployer(settings=replace(env["settings"], **{"nfs_base": str(nfs), "nfs_server": "nas", **settings}),
              docker=env["docker"], crypto=env["crypto"],
              cloner=make_fake_cloner(f"name: {name}\nruntime: python\nstart: run\nport: 8000\n{dirs}"),
              redis_admin=env["redis_admin"]).run_deploy(env["db"], deploy_id)
@@ -1012,33 +1012,33 @@ def test_persist_local_stays_with_its_data(env, tmp_path, monkeypatch):
     assert stack["services"]["lp4"]["deploy"]["placement"]["constraints"] == ["node.hostname == node1"]
 
 
-def test_moving_data_to_the_node_and_back_never_starts_empty(env, tmp_path, monkeypatch):
-    app_id, nfs = _local_app(env, "lp5"), tmp_path / "lp5"
+def test_data_on_a_node_is_never_dropped_by_a_deploy(client, env, tmp_path):
+    app_id, nfs = _local_app(env, "lp5", pin=""), tmp_path / "lp5"
     (nfs / "data").mkdir(parents=True)
     (nfs / "data" / "app.db").write_text("x")
     status, log, stack = _local_deploy(env, tmp_path, app_id)
     assert (status, stack) == ("failed", None) and "would start empty" in log
     assert f"device=:{nfs}/data" in log and "src=koyra-lp5_koyra-local-toklp5-data,dst=/to" in log
+    with env["db"].session() as s:   # known from now on: the log asks to stop the app
+        assert s.get(AppPin, app_id).node == "node1"
     (nfs / "data").rename(nfs / "data.old")
     assert _local_deploy(env, tmp_path, app_id)[0] == "live"
+    assert client.get(f"/api/apps/{app_id}").json()["local_dirs"] == ["data"]
 
-    # A rollback to the manifest from before the move.
-    status, log, stack = _local_deploy(env, tmp_path, app_id, "persist: [data]\n")
-    assert (status, stack) == ("failed", None) and "on the disk of node node1" in log
-    (nfs / "data" / "app.db").write_text("x")                                # half a copy
-    for dirs in ("persist: [data]\n", "persist: [./data/]\n", "persist: [data/db]\n", ""):
-        status, _, stack = _local_deploy(env, tmp_path, app_id, dirs)
-        assert (status, stack) == ("failed", None), dirs
-    (nfs / "data" / ".koyra-on-nfs").touch()                                 # a whole one
-    # The deploy fails and swarm keeps the old tasks, so node1 still counts.
-    with monkeypatch.context() as m:
-        m.setattr(Deployer, "_wait_converged", lambda *a: (_ for _ in ()).throw(RuntimeError("crash")))
-        assert _local_deploy(env, tmp_path, app_id, "persist: [data]\n")[0] == "failed"
-    with env["db"].session() as s:
-        assert s.get(AppLocalData, app_id).node == "node1"
+    (nfs / "data").mkdir(exist_ok=True)
+    (nfs / "data" / "app.db").write_text("old")   # node1 has the current files, so no matter
+    assert _local_deploy(env, tmp_path, app_id)[0] == "live"
+    for dirs in ("persist: [data]\n", "persist: [data/db]\n", "persist_local: [other]\n", ""):
+        status, log, stack = _local_deploy(env, tmp_path, app_id, dirs)
+        assert (status, stack) == ("failed", None) and "press Forget" in log, dirs
+    assert client.delete(f"/api/apps/{app_id}/local-data").status_code == 204
+    assert client.delete(f"/api/apps/{app_id}/local-data").status_code == 404
     assert _local_deploy(env, tmp_path, app_id, "persist: [data]\n")[0] == "live"
-    with env["db"].session() as s:
-        assert s.get(AppLocalData, app_id) is None                           # free to move again
+
+
+def test_persist_local_is_refused_without_an_nfs_server(env, tmp_path):
+    status, log, stack = _local_deploy(env, tmp_path, _local_app(env, "lp7"), nfs_server="")
+    assert (status, stack) == ("failed", None) and "Use persist" in log
 
 
 def test_deleting_an_app_forgets_where_its_data_was(client, env):
@@ -1051,7 +1051,7 @@ def test_deleting_an_app_forgets_where_its_data_was(client, env):
         assert s.get(AppLocalData, app_id) is None
 
 
-@pytest.mark.parametrize("line", ["persist_local: [/data]", "persist_local: [..]", "persist_local: [a/b]",
+@pytest.mark.parametrize("line", ["persist_local: [/data]", "persist_local: [..]", "persist_local: [a/b]", "persist_local: [donnée]",
                                   "persist_local: [a, a]", "persist: [data]\npersist_local: [data]",
                                   "persist: [./data/]\npersist_local: [data]"])
 def test_persist_local_refuses_bad_directories(line):

@@ -6,7 +6,7 @@ import {
   getEnv, putEnv, listSecretKeys, putSecret, deleteSecret,
   listDomains, addDomain, setPrimaryDomain, deleteDomain, verifyDomain, getConfig,
   getStatus, getRuntimeLogs, getUptime, getAnalytics, setAnalytics,
-  getNotify, setNotify, listMembers, addMember, removeMember, setOwner, listAllowedUsers, getMe,
+  getNotify, setNotify, listMembers, addMember, removeMember, setOwner, forgetLocalData, listAllowedUsers, getMe,
   getBackground, getWorkerLogs, getCronRuns, getCronRunLog, runCronNow,
 } from "../api";
 import { StatusBadge } from "./AppsList";
@@ -832,6 +832,30 @@ function NotifyCard({ id }) {
   );
 }
 
+export function LocalData({ app }) {
+  const qc = useQueryClient();
+  const forget = useMutation({
+    mutationFn: () => forgetLocalData(app.id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["app"] }),
+  });
+  if (!app.local_node) return null;
+  const dirs = app.local_dirs.join(", ");
+  return (
+    <div className="card p-6 space-y-3">
+      <div className="text-sm font-medium">Data on {app.local_node}</div>
+      <p className="text-xs text-[var(--color-muted)]">
+        <span className="mono">{dirs}</span> is on this node’s own disk and is not backed up by koyracloud. A deploy
+        that would start the app without it is refused. Press Forget only after you have copied the files elsewhere
+        or no longer need them. They stay on the node, but the next deploy can start without them.
+      </p>
+      <button className="btn text-sm" disabled={forget.isPending} onClick={() => {
+        if (confirm(`Allow deploys without ${dirs}? The app may then start without this data.`)) forget.mutate();
+      }}>{forget.isPending ? "Saving…" : "Forget"}</button>
+      <MutError mut={forget} fallback="Nothing was changed" />
+    </div>
+  );
+}
+
 export function OwnerForm({ id, owner }) {
   const qc = useQueryClient();
   const team = useQuery({ queryKey: ["allowed-users"], queryFn: listAllowedUsers });
@@ -1030,6 +1054,7 @@ function SettingsTab({ id, app }) {
 
       <NotifyCard id={id} />
 
+      <LocalData app={app} />
       <MembersCard id={id} />
 
       <div className="card p-6 border-[rgba(255,107,107,0.3)]">

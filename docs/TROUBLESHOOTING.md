@@ -146,7 +146,8 @@ the NFS:
 ### Move an app's data to its node
 
 `persist_local:` keeps a directory on the disk of the node the app is pinned to. koyracloud does not
-back that disk up, so plan a copy of your own.
+back that disk up, so plan a copy of your own. It needs an instance with an NFS server; without one,
+`persist:` is already on the node's own disk.
 
 1. In the app's **Settings**, turn on **Pin to node** and deploy once. The page then shows the node.
 2. In `.paas/app.yaml`, move the directory from `persist:` to `persist_local:` and push. koyracloud
@@ -154,13 +155,14 @@ back that disk up, so plan a copy of your own.
    copies them. The app keeps running as before.
 3. Stop the app: `docker service scale koyra-<app>_<app>=0`, and the same for each worker.
 4. Run the printed command on the node, and go on only when it says `COPIED`. `NOT COPIED` means the
-   node still has files from an earlier move. The log says how to remove them.
+   node already has files there: look at which copy is right before you remove one.
 5. Rename the old folder on the NFS, for example `data` to `data.old`. It is your backup.
 6. Deploy again. This also starts the app.
 
-koyracloud remembers the node. A later deploy that would start the app without these files, on another
-node or from an older commit, is refused, and the log says what to do. To change the
-node, move the directory back to `persist:` first.
+koyracloud remembers the node. It refuses a later deploy that would start the app without these files:
+on another node, from an older commit, or with the key removed. To move the data back to the NFS or
+to another node, stop the app, copy the files yourself, and press **Forget** in the app's Settings.
+Do the same if the node is lost and you have restored your own backup.
 
 Deleting an app leaves its volume (`koyra-<app>_koyra-local-…`) on the node. Remove it there with
 `docker volume rm` when you no longer need the data.

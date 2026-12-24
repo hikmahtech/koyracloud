@@ -53,7 +53,7 @@ READ_DENIED = {
     ("DELETE", "/api/apps/{app_id}/domains/{domain_id}"),
     ("POST", "/api/apps/{app_id}/domains/{domain_id}/verify"),
     ("POST", "/api/apps/{app_id}/domains/{domain_id}/primary"),
-    ("PUT", "/api/apps/{app_id}/owner"),
+    ("PUT", "/api/apps/{app_id}/owner"), ("DELETE", "/api/apps/{app_id}/local-data"),
     ("PUT", "/api/apps/{app_id}/members"), ("DELETE", "/api/apps/{app_id}/members/{member}"),
     ("PUT", "/api/apps/{app_id}/notify"), ("PUT", "/api/apps/{app_id}/analytics"),
     ("POST", "/api/apps/{app_id}/cron/{job_id}/run"), ("POST", "/api/apps/{app_id}/deploys"),

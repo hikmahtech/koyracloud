@@ -17,6 +17,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from sqlalchemy import func, or_
+from sqlalchemy.orm import object_session
 
 from koyracloud import (analytics, audit, auth, github, metrics as kmetrics, monitor,
                         notifier, redact, redisbus, scheduler, webhooks)
@@ -859,6 +860,8 @@ def create_app(
         out.primary_host = primary.host if primary else None
         out.pinned = obj.pin is not None
         out.pinned_node = (obj.pin.node or None) if obj.pin else None
+        if local := object_session(obj).get(AppLocalData, obj.id):
+            out.local_node, out.local_dirs = local.node, json.loads(local.dirs)
         return out
 
     from urllib.parse import urlparse
@@ -1385,6 +1388,20 @@ def create_app(
             logging.warning("app %s (%s): owner changed by %s: %s -> %s",
                             obj.id, obj.name, login, old, target)
         return {"owner_login": target}
+
+    @app.delete("/api/apps/{app_id}/local-data", status_code=204)
+    def forget_local_data(app_id: int, login: str = Auth):
+        """Let the app be deployed without its persist_local files (#109). The files
+        stay on the node; only the record that protects them goes."""
+        with db.session() as s:
+            obj = get_app_or_404(app_id, s, login, manage=True)
+            rec = s.get(AppLocalData, app_id)
+            if rec is None:
+                raise HTTPException(status_code=404, detail="this app has no data on a node")
+            logging.warning("app %s (%s): local data on %s (%s) forgotten by %s",
+                            obj.id, obj.name, rec.node, rec.dirs, login)
+            s.delete(rec)
+            s.commit()
 
     @app.get("/api/apps/{app_id}/notify")
     def get_notify(app_id: int, login: str = Auth):

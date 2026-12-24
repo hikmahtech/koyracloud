@@ -4,9 +4,9 @@ import { createRoot } from "react-dom/client";
 import { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-vi.mock("../api", () => ({ getEnv: vi.fn(), putEnv: vi.fn(), getCronRunLog: vi.fn(), getRuntimeLogs: vi.fn(), setOwner: vi.fn(), listAllowedUsers: vi.fn() }));
-import { getEnv, putEnv, getCronRunLog, getRuntimeLogs, setOwner, listAllowedUsers } from "../api";
-import { EnvEditor, LiveLogs, CronRunLog, RuntimeLogs, OwnerForm, pollDeploys } from "./AppDetail.jsx";
+vi.mock("../api", () => ({ getEnv: vi.fn(), putEnv: vi.fn(), getCronRunLog: vi.fn(), getRuntimeLogs: vi.fn(), setOwner: vi.fn(), forgetLocalData: vi.fn(), listAllowedUsers: vi.fn() }));
+import { getEnv, putEnv, getCronRunLog, getRuntimeLogs, setOwner, forgetLocalData, listAllowedUsers } from "../api";
+import { EnvEditor, LiveLogs, CronRunLog, RuntimeLogs, OwnerForm, LocalData, pollDeploys } from "./AppDetail.jsx";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 let root, host;
@@ -184,6 +184,24 @@ describe("OwnerForm (#80)", () => {
     await act(async () => { button("Transfer").click(); });
     await tick();
     expect(setOwner).toHaveBeenCalledWith("1", "bob");
+    ask.mockRestore();
+  });
+});
+
+describe("LocalData (#109)", () => {
+  it("shows only when a node holds data, and asks before it forgets", async () => {
+    await mount(<LocalData app={{ id: 1, local_node: null, local_dirs: [] }} />);
+    expect(host.textContent).toBe("");
+    act(() => root.unmount());
+    host.remove();
+    forgetLocalData.mockResolvedValue({});
+    const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    await mount(<LocalData app={{ id: 1, local_node: "node1", local_dirs: ["data"] }} />);
+    expect(host.textContent).toContain("Data on node1");
+    await act(async () => { button("Forget").click(); });
+    expect(forgetLocalData).not.toHaveBeenCalled();
+    await act(async () => { button("Forget").click(); });
+    expect(forgetLocalData).toHaveBeenCalledWith(1);
     ask.mockRestore();
   });
 });

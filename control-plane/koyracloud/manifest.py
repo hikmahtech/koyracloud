@@ -214,7 +214,7 @@ class Manifest(_Section):
     @classmethod
     def _persist_local_dirs(cls, v: list[str]) -> list[str]:
         for d in v:
-            if not re.fullmatch(r"[A-Za-z0-9_][\w.-]*", d) or v.count(d) > 1:   # part of a volume name
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", d) or v.count(d) > 1:   # part of a volume name
                 raise ValueError(f"persist_local: {d!r} must be one directory at the top of the "
                                  "app, like data, and listed once")
         return v

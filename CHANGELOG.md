@@ -9,7 +9,8 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 - **Keep an app's data on its node** — `persist_local:` in the manifest stores a directory on the
   disk of the node the app is pinned to, for SQLite and other files that NFS cannot hold safely. A
-  deploy that would start without its existing data is refused (#109).
+  deploy that would start without its existing data is refused, until someone presses Forget in
+  Settings (#109).
 - **Hand an app to another user** — an admin can change the owner on the Settings tab, or with
   `PUT /api/apps/{id}/owner` (#80).
 - **Read-only MCP server** — `mcp/server.py` lets Claude Code or another AI client see apps, deploys,
