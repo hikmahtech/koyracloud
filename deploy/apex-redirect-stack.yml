@@ -1,7 +1,8 @@
 # Apex -> www redirector. See deploy/apex-redirect/Caddyfile for the rationale.
-# Deploy (export the two vars first; KOYRA_APEX_NODE is your stable redirector
+# Deploy (export the three vars first; KOYRA_APEX_NODE is your stable redirector
 # node, ACME_EMAIL is your Let's Encrypt contact):
 #   export KOYRA_APEX_NODE=<node-hostname> ACME_EMAIL=you@example.com
+#   export KOYRA_APEX_HASH=$(sha256sum deploy/apex-redirect/Caddyfile | cut -c1-12)
 #   docker --context <your-swarm-context> stack deploy \
 #     -c deploy/apex-redirect-stack.yml apex-redirect
 # (run from the repo root so the ./apex-redirect/Caddyfile path resolves)
@@ -13,7 +14,7 @@ services:
   caddy:
     image: caddy:2-alpine
     configs:
-      - source: apex_caddyfile_v1
+      - source: apex_caddyfile
         target: /etc/caddy/Caddyfile
     environment:
       ACME_EMAIL: ${ACME_EMAIL:-}   # Let's Encrypt contact (read by the Caddyfile)
@@ -31,9 +32,10 @@ services:
         condition: any
 
 configs:
-  # config objects are immutable — bump the version (v2, v3, ...) here AND in the
-  # service's `source` whenever you edit the Caddyfile, then redeploy.
-  apex_caddyfile_v1:
+  # Docker never changes a config that exists, and says nothing. So its name holds
+  # the hash of the file: an edited Caddyfile gives a new config.
+  apex_caddyfile:
+    name: apex_caddyfile_${KOYRA_APEX_HASH:?see the deploy commands at the top of this file}
     file: ./apex-redirect/Caddyfile
 
 volumes:

@@ -24,6 +24,30 @@ fi
 CTX=${DOCKER_CONTEXT:-default}
 IMAGE=${KOYRA_IMAGE:-koyracloud:local}
 
+LIVE=$(docker --context "$CTX" service inspect koyracloud_control-plane \
+  --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' 2>/dev/null || true)
+LIVE=${LIVE%@*}
+[ -z "$LIVE" ] || echo "==> live now: $LIVE"
+# A name with a slash comes from a registry (CI built it). Do not replace it with
+# whatever this checkout happens to hold, unless asked to.
+case "${KOYRA_IMAGE:-}:$LIVE" in
+  :*/*)
+    echo "error: the live control plane runs an image from a registry. Choose one:" >&2
+    echo "  KOYRA_IMAGE=$LIVE $0   keeps it and applies your settings" >&2
+    echo "  KOYRA_IMAGE=koyracloud:local $0   replaces it with a build of this checkout" >&2
+    exit 1 ;;
+esac
+
+case "$IMAGE" in
+*/*) echo "==> using $IMAGE from its registry (no build)" ;;
+*)
+# The image is loaded on one node only, so the control plane must run on that one.
+NODE=$(docker --context "$CTX" info --format '{{.Name}}')
+if [ "$NODE" != "$KOYRA_CONTROL_NODE" ]; then
+  echo "error: docker context '$CTX' is node '$NODE', but KOYRA_CONTROL_NODE is" \
+    "'$KOYRA_CONTROL_NODE'. The control plane could not find its image there." >&2
+  exit 1
+fi
 echo "==> building $IMAGE locally"
 # KOYRA_GA_MEASUREMENT_ID (from koyracloud.env, optional) is baked into the SPA at
 # build time; empty => no analytics tag.
@@ -32,6 +56,8 @@ docker build -f control-plane/Dockerfile -t "$IMAGE" \
 
 echo "==> loading $IMAGE onto $CTX"
 docker save "$IMAGE" | docker --context "$CTX" load
+;;
+esac
 
 echo "==> deploying stack"
 export KOYRA_IMAGE="$IMAGE"

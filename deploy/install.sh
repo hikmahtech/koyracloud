@@ -66,6 +66,11 @@ case "${KOYRA_HOST:-}" in
   ""|koyracloud.example.com)
     echo "Set KOYRA_HOST in deploy/koyracloud.env to your control-plane hostname."; exit 1;;
 esac
+case "${KOYRA_APPS_DOMAIN:-}" in
+  ""|apps.example.com)
+    echo "Set KOYRA_APPS_DOMAIN in deploy/koyracloud.env to a domain of yours. Each app gets"
+    echo "a name under it, and the dashboard would show links that never work."; exit 1;;
+esac
 if [ -z "${GITHUB_CLIENT_ID:-}" ]; then
   echo "Set GITHUB_CLIENT_ID in deploy/koyracloud.env — register a GitHub OAuth App"
   echo "with callback ${KOYRA_BASE_URL:-https://<KOYRA_HOST>}/api/auth/callback first"
@@ -125,12 +130,14 @@ ask koyra_cloudflare_api_token "Cloudflare for SaaS token (custom domains, optio
 # tell the user exactly what to run there.
 DB_DIR="${KOYRA_DB_DIR:-${KOYRA_NFS_BASE:-/mnt/koyracloud}/cp}"
 NFS_BASE="${KOYRA_NFS_BASE:-/mnt/koyracloud}"
+DIRS=("$DB_DIR" "$NFS_BASE")
+if [ -n "${KOYRA_REDIS_DIR:-}" ]; then DIRS+=("$KOYRA_REDIS_DIR"); fi
 if [ "$(d info --format '{{.Name}}')" = "${KOYRA_CONTROL_NODE}" ]; then
-  say "Creating host dirs on ${KOYRA_CONTROL_NODE}: ${DB_DIR} ${NFS_BASE}"
-  d run --rm -v /:/host busybox mkdir -p "/host${DB_DIR}" "/host${NFS_BASE}" >/dev/null
+  say "Creating host dirs on ${KOYRA_CONTROL_NODE}: ${DIRS[*]}"
+  d run --rm -v /:/host busybox mkdir -p "${DIRS[@]/#//host}" >/dev/null
 else
   warn "Create these once on ${KOYRA_CONTROL_NODE} (bind-mount sources must pre-exist):"
-  warn "    sudo mkdir -p ${DB_DIR} ${NFS_BASE}"
+  warn "    sudo mkdir -p ${DIRS[*]}"
 fi
 if [ -n "${KOYRA_NFS_SERVER:-}" ]; then
   warn "Create these once on your NFS export (${KOYRA_NFS_SERVER}:${NFS_BASE}):"

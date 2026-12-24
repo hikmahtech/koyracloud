@@ -44,6 +44,11 @@ services:
       # Other owned zones (proxied *.<zone> wildcard) whose hosts admins may
       # attach directly, with no Cloudflare for SaaS registration.
       KOYRA_EXTRA_ZONES: ${KOYRA_EXTRA_ZONES:-}
+      # The edge, for the routes of the apps. The labels below use the same values
+      # for the control plane itself.
+      KOYRA_TRAEFIK_NETWORK: ${KOYRA_TRAEFIK_NETWORK:-traefik_public}
+      KOYRA_CERT_RESOLVER: ${KOYRA_CERT_RESOLVER:-letsencrypt}
+      KOYRA_HTTPS_ENTRYPOINT: ${KOYRA_HTTPS_ENTRYPOINT:-websecure}
       KOYRA_BASE_URL: ${KOYRA_BASE_URL}
       KOYRA_PUBLIC_IP: ${KOYRA_PUBLIC_IP:-}
       KOYRA_WEB_DIST: /app/web/dist

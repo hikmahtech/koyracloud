@@ -36,9 +36,9 @@ cd web && npm install && npm run dev
 ## Tests & checks
 
 ```bash
-cd runtime-image  && uv run --with pytest --with pyyaml pytest
-cd control-plane  && uv run --with-editable . --with pytest pytest
-cd web            && npm run build
+(cd control-plane && uvx ruff@0.15.16 check . ../mcp && uv run --locked --with pytest pytest)
+uv run --no-project --with pytest pytest -q mcp/tests
+(cd web && npm ci && npm test -- --run && npm run build)
 ```
 
 ## Pull requests
