@@ -204,6 +204,9 @@ class ApiTokenIn(BaseModel):
     def _limits(self) -> "ApiTokenIn":
         if self.scope == "admin" and self.app_ids is not None:   # it would not be enforced
             raise ValueError("an admin token cannot be limited to some apps")
+        # A forgotten or misspelled field must not make a read token that lasts for good.
+        if self.scope != "admin" and "expires_in_days" not in self.model_fields_set:
+            raise ValueError("expires_in_days is missing: a number of days, or null for no expiry")
         return self
 
 

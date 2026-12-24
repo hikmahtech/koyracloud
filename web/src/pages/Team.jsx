@@ -119,7 +119,9 @@ export function ApiTokens() {
   const expiryMut = useMutation({ mutationFn: ({ id, days }) => setTokenExpiry(id, days), onSuccess: inval });
   const changeExpiry = (t, days) => {
     const when = days ? `make it stop working ${days} days from now` : "never let it expire";
-    if (confirm(`Change token ${t.name}: ${when}?`)) expiryMut.mutate({ id: t.id, days: days ? Number(days) : null });
+    const back = t.expires_at && new Date(t.expires_at) <= new Date()
+      ? " It has expired: this makes it work again." : "";
+    if (confirm(`Change token ${t.name}: ${when}?${back}`)) expiryMut.mutate({ id: t.id, days: days ? Number(days) : null });
   };
 
   return (

@@ -202,7 +202,8 @@ itself or leave behind a login that outlives its revocation. The token is accept
 in the header, never in the query string, so it stays out of access logs; the
 control plane logs a token's name on create, on a change of expiry and on revoke, never its value.
 
-An expiry is optional for every scope: 1 to 3650 days, or none. A signed-in admin can change it later
+An expiry is optional for every scope: 1 to 3650 days, or none. For a `read` token
+`expires_in_days` must be sent, `null` for none, so that a forgotten field does not mean "never". A signed-in admin can change it later
 on the Team page (`PATCH /api/tokens/{id}` with `expires_in_days`, `null` for none). A new expiry also
 makes an expired token work again; a revoked one stays revoked.
 

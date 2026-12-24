@@ -82,6 +82,7 @@ describe("API token form", () => {
     const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
     fill(field("Change expiry of reader"), "90");
     expect(setTokenExpiry).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenLastCalledWith(expect.stringContaining("makes it work again"));
     fill(field("Change expiry of reader"), "90");
     await tick();
     expect(setTokenExpiry).toHaveBeenLastCalledWith(2, 90);

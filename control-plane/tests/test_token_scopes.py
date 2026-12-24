@@ -251,6 +251,7 @@ def test_deleting_a_tokens_last_app_does_not_open_the_rest(scoped):
 # ----- creating a token ------------------------------------------------------
 @pytest.mark.parametrize("body", [
     {}, {"scope": ""}, {"scope": "root"}, {"scope": None},
+    {"scope": "read"}, {"scope": "read", "expires_days": 7},   # "never" must be asked for
     {"scope": "read", "expires_in_days": 3651}, {"scope": "read", "expires_in_days": 0},
     {"scope": "read", "expires_in_days": 30, "app_ids": []},   # none, or all?
     {"scope": "admin", "app_ids": [1]},                    # would not be enforced
