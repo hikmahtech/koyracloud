@@ -40,8 +40,8 @@ def run(tmp_path):
 
 
 def test_deploy_builds_on_a_fresh_install_or_over_its_own_image(run):
-    for live, env in (("", {}), ("koyracloud:local", {}), ("me/koyracloud:dev", {"KOYRA_IMAGE": "me/koyracloud:dev"})):
-        r, calls = run("deploy.sh", live=live, **env)
+    for live in ("", "koyracloud:local"):
+        r, calls = run("deploy.sh", live=live)
         assert r.returncode == 0, r.stderr
         assert "build -f control-plane/Dockerfile" in calls and "stack deploy" in calls
 
@@ -49,11 +49,12 @@ def test_deploy_builds_on_a_fresh_install_or_over_its_own_image(run):
 RELEASE = "acme/koyracloud:abc1234@sha256:00"
 
 
-@pytest.mark.parametrize("env", [{}, {"KOYRA_IMAGE": "acme/koyracloud:old"}])
+@pytest.mark.parametrize("env", [{}, {"KOYRA_IMAGE": "acme/koyracloud:old"}, {"KOYRA_IMAGE": "acme/koyracloud:abc1234"}])
 def test_deploy_does_not_replace_a_release_unasked(run, env):
-    r, calls = run("deploy.sh", live=RELEASE, DOCKER_CONTEXT="prod", **env)
-    assert r.returncode == 1 and r.stderr.count("DOCKER_CONTEXT=prod ") == 2
-    assert "stack deploy" not in calls and "build" not in calls
+    for live in (RELEASE, RELEASE.split("@")[0]):
+        r, calls = run("deploy.sh", live=live, DOCKER_CONTEXT="prod", **env)
+        assert r.returncode == 1 and r.stderr.count("DOCKER_CONTEXT=prod ") == 2
+        assert "stack deploy" not in calls and "build" not in calls
 
 
 def test_settings_only_keeps_the_exact_image_and_builds_nothing(run):

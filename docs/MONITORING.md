@@ -129,7 +129,7 @@ short commit hash. CI does not touch your swarm: you choose when to run a new im
   `DOCKER_CONTEXT=<context> bash deploy/deploy.sh --settings-only`. It applies `koyracloud.env` and all
   overlays, keeps the live image and builds nothing.
 - **Your own checkout:** `DOCKER_CONTEXT=<context> bash deploy/deploy.sh --build`. Without an option, the
-  script refuses to replace an image that it did not build.
+  script refuses to replace an image that may be a release (one with a slash in its name).
 
 The **homelab-gitops** side (scrape job, alerts, dashboard) **auto-deploys on
 merge** to main (the on-merge Ansible pipeline maps changed files to the

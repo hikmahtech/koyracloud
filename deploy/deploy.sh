@@ -4,7 +4,7 @@
 # eight Docker secrets are described in deploy/README.md.
 #
 #   deploy.sh                  build this checkout and deploy it. Stops if the live
-#                              control plane is another image, such as a release
+#                              control plane may be a release (its name has a slash)
 #   deploy.sh --settings-only  apply koyracloud.env, keep the live image, build nothing
 #   deploy.sh --build          build this checkout, whatever is live
 set -euo pipefail
@@ -58,10 +58,11 @@ if [ "$MODE" = --settings-only ]; then
       } ;;
   esac
   IMAGE=$LIVE
-elif [ "$MODE" != --build ] && [ -n "$LIVE" ] && [ "${LIVE%@*}" != "$IMAGE" ]; then
-  # Such as a release that CI built. Do not replace it with whatever this
-  # checkout holds, unless asked to.
-  echo "error: the live control plane is not '$IMAGE'. Choose one:" >&2
+elif [ "$MODE" != --build ] && [ -n "$LIVE" ] \
+    && { [ "$LIVE" != "$IMAGE" ] || [[ "$LIVE" == */* ]]; }; then
+  # A name with a slash can be a release that CI built. Do not replace it with
+  # whatever this checkout holds, unless asked to.
+  echo "error: the live control plane may be a release: $LIVE. Choose one:" >&2
   echo "  DOCKER_CONTEXT=$CTX $0 --settings-only   keeps it and applies your settings" >&2
   echo "  DOCKER_CONTEXT=$CTX $0 --build           replaces it with a build of this checkout" >&2
   exit 1
