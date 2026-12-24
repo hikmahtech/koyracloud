@@ -82,10 +82,8 @@ Generated app images build `FROM` the base buildpack image
 (`KOYRA_RUNTIME_IMAGE`), which now defaults to the instance registry
 (`127.0.0.1:5000/koyracloud-runtime:latest`) so a prune can't kill it — docker
 re-pulls it on demand (#66). If you see this, the image was never pushed (or
-your `KOYRA_RUNTIME_IMAGE` points elsewhere). Rebuild + push:
-`docker build -f runtime-image/Dockerfile -t 127.0.0.1:5000/koyracloud-runtime:latest runtime-image/`
-then `docker push 127.0.0.1:5000/koyracloud-runtime:latest` on the control node
-(or re-run `install.sh`, which is idempotent and does both).
+your `KOYRA_RUNTIME_IMAGE` points elsewhere). Build and push it with
+`bash deploy/runtime-image.sh`.
 
 **`http: server gave HTTP response to HTTPS client` when a node pulls an app
 image**

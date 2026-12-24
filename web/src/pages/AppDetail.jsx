@@ -50,7 +50,7 @@ export default function AppDetail() {
   useEffect(() => { qc.invalidateQueries({ queryKey: ["app", id] }); }, [running]);
 
   const deployMut = useMutation({
-    mutationFn: () => triggerDeploy(id),
+    mutationFn: (rebuild) => triggerDeploy(id, rebuild),
     onSuccess: (d) => { setLive(d); qc.invalidateQueries({ queryKey: ["deploys", id] }); },
   });
   const rollbackMut = useMutation({
@@ -84,7 +84,11 @@ export default function AppDetail() {
           </div>
         </div>
         <div className="text-right">
-          <button onClick={() => deployMut.mutate()} disabled={deployMut.isPending} className="btn btn-primary">
+          <button onClick={() => deployMut.mutate(true)} disabled={deployMut.isPending} className="btn mr-2"
+                  title="Build again without the cache, on the newest base image. Slower than Deploy.">
+            Rebuild
+          </button>
+          <button onClick={() => deployMut.mutate(false)} disabled={deployMut.isPending} className="btn btn-primary">
             {deployMut.isPending ? "Triggering…" : "Deploy"}
           </button>
           <MutError mut={deployMut} fallback="Deploy did not start" className="text-xs mt-2" />

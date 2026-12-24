@@ -229,7 +229,7 @@ def test_failed_build_log_keeps_the_dev_deps_hint_without_env_values(env):
         s.commit()
         did = d.id
 
-    def failing_build(tag, context_dir, build_args=None, dockerfile=None):
+    def failing_build(tag, context_dir, build_args=None, dockerfile=None, flags=()):
         assert build_args["API_KEY"] == "hunter2"
         yield "sh: 1: tsc: not found"
         raise RuntimeError("`docker build` exited 1")
@@ -652,7 +652,7 @@ class _CrashingDocker(FakeDocker):
     """Build output carries a known hint signature, then the swarm deploy dies
     mid-stream — exercises the except (status flush) + finally (tail flush)."""
 
-    def image_build(self, tag, context_dir, build_args=None, dockerfile=None):
+    def image_build(self, tag, context_dir, build_args=None, dockerfile=None, flags=()):
         yield "Failed to collect page data"          # triggers a build hint
 
     def deploy(self, stack, stack_dict):

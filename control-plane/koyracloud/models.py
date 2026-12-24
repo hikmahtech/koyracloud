@@ -128,8 +128,9 @@ class Deploy(Base):
 class BuiltImage(Base):
     """Registry images already built+pushed for an app, keyed by full tag.
 
-    The tag encodes every build input — git commit AND a hash of the build-args
-    (NEXT_PUBLIC_*/VITE_* etc. inlined at build time) — so a deploy can skip the
+    The tag encodes every build input — git commit, a hash of the build-args
+    (NEXT_PUBLIC_*/VITE_* etc. inlined at build time) and, for a generated
+    Dockerfile, the base image; a forced rebuild adds "-r<deploy id>" — so a deploy can skip the
     rebuild only when an image with the *identical* inputs exists. Changing a
     build-time env var yields a new tag, forcing a rebuild even at the same
     commit. Its own table (create_all never ALTERs `deploys`).

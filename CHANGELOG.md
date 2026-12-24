@@ -47,6 +47,13 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 
 ### Fixed
 
+- **A new runtime image reaches the apps** — a deploy now builds again when the base image changed.
+  Before, it reused the old image and said it was live. `deploy.sh` builds and pushes the runtime
+  image too. The first deploy of each app after this update builds once more (#94).
+- **"Rebuild" button** — builds an app again without the cache, on the newest base image (#94).
+- **Deploys warn about a public build value stored as a secret**, such as `VITE_API_KEY` (#94).
+- **Static sites** — `/docs` redirects to `/docs/`, a missing script or image is a 404 instead of the
+  home page, and pages in other encodings keep their characters. Needs the new runtime image (#101).
 - **A locked database no longer ends a deploy** — log lines and status changes that cannot be written
   are kept and written again, for up to a minute (#123).
 - **Deploys warn about a missing health check** — without one, a redeploy can cause a short outage.

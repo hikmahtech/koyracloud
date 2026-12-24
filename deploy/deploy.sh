@@ -71,5 +71,9 @@ docker --context "$CTX" stack deploy --resolve-image=never \
 # pick up the rebuilt image.
 docker --context "$CTX" service update --force koyracloud_control-plane >/dev/null
 
+# Here and not only in install.sh, so an update of koyracloud also updates the
+# base image of the apps. An app gets it on its next deploy.
+bash deploy/runtime-image.sh
+
 echo "==> done. service:"
 docker --context "$CTX" service ls --filter name=koyracloud

@@ -143,12 +143,12 @@ def create_app(
     # Disable FastAPI's built-in Swagger/OpenAPI routes so the SPA owns /docs.
     app = FastAPI(title="koyracloud", docs_url=None, redoc_url=None, openapi_url=None)
 
-    def schedule(deploy_id: int) -> None:
+    def schedule(deploy_id: int, rebuild: bool = False) -> None:
         if run_async:
-            threading.Thread(target=deployer.run_deploy, args=(db, deploy_id),
+            threading.Thread(target=deployer.run_deploy, args=(db, deploy_id, rebuild),
                              daemon=True).start()
         else:
-            deployer.run_deploy(db, deploy_id)
+            deployer.run_deploy(db, deploy_id, rebuild)
 
     def launch_cron(cron_job_id: int) -> int | None:
         """Start a cron job now. The run is recorded before this returns its id;
@@ -1501,7 +1501,7 @@ def create_app(
             s.commit()
             deploy_id = d.id
             out = DeployOut.model_validate(d)
-        schedule(deploy_id)
+        schedule(deploy_id, rebuild=bool(body and body.rebuild))
         return out
 
     @app.get("/api/deploys/{deploy_id}", response_model=DeployOut)

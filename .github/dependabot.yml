@@ -12,7 +12,7 @@ updates:
         patterns: ["*"]
 
   # A runtime-image bump reaches apps only after that image is rebuilt and
-  # pushed by hand (deploy/README.md).
+  # pushed with deploy/runtime-image.sh (deploy/README.md).
   - package-ecosystem: docker
     directories: [/control-plane, /runtime-image]
     schedule:

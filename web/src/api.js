@@ -84,5 +84,5 @@ export const getCronRunLog = (id, jobId, runId) =>
 export const runCronNow = (id, jobId) => post(`/apps/${id}/cron/${jobId}/run`);
 
 export const listDeploys = (id) => get(`/apps/${id}/deploys`);
-export const triggerDeploy = (id, ref) => post(`/apps/${id}/deploys`, { ref: ref || null });
+export const triggerDeploy = (id, rebuild = false) => post(`/apps/${id}/deploys`, { rebuild });
 export const rollback = (id, deployId) => post(`/apps/${id}/rollback`, { deploy_id: deployId });

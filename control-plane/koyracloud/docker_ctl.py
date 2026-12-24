@@ -48,9 +48,13 @@ def newest_part(log: str, chars: int) -> str:
 class DockerControl(Protocol):
     def image_build(self, tag: str, context_dir: str,
                     build_args: dict | None = None,
-                    dockerfile: str | None = None) -> Iterator[str]:
+                    dockerfile: str | None = None,
+                    flags: tuple[str, ...] = ()) -> Iterator[str]:
         """`docker build` a per-app image from a local context; yields output.
         Raises on non-zero exit."""
+
+    def image_id(self, image: str) -> tuple[str, str]:
+        """(id, problem) of an image, after a try to pull its newest version."""
 
     def image_tag(self, src: str, dst: str) -> None:
         """`docker tag` — add a second tag (e.g. :latest) to a built image."""
@@ -114,8 +118,9 @@ class CLIDockerControl:
 
     def image_build(self, tag: str, context_dir: str,
                     build_args: dict | None = None,
-                    dockerfile: str | None = None) -> Iterator[str]:
-        args = ["build", "-t", tag]
+                    dockerfile: str | None = None,
+                    flags: tuple[str, ...] = ()) -> Iterator[str]:
+        args = ["build", "-t", tag, *flags]
         if dockerfile:
             args += ["-f", dockerfile]
         for k, v in (build_args or {}).items():
@@ -123,6 +128,19 @@ class CLIDockerControl:
         args.append(context_dir)
         yield f"building image {tag}"
         yield from self._stream(args)
+
+    def image_id(self, image: str) -> tuple[str, str]:
+        problem = ""
+        try:
+            r = subprocess.run([*self._base, "pull", "-q", image],
+                               capture_output=True, text=True, timeout=600)
+            if r.returncode != 0:
+                problem = (r.stderr or "").strip()[-300:] or f"exit {r.returncode}"
+            r = subprocess.run([*self._base, "image", "inspect", image, "--format", "{{.Id}}"],
+                               capture_output=True, text=True, timeout=30)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            return "", type(e).__name__
+        return (r.stdout.strip() if r.returncode == 0 else ""), problem
 
     def remove_job(self, name: str) -> None:
         r = subprocess.run([*self._base, "rm", "-f", name],

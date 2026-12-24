@@ -231,6 +231,9 @@ class _DeployLog:
             s.commit()
 
 
+# Names that a build tool copies into the page.
+PUBLIC_NAME = re.compile(r"(VITE|NEXT_PUBLIC|REACT_APP|PUBLIC|GATSBY|EXPO_PUBLIC)_")
+
 ACTIVE_STATUSES = ("pending", "building", "deploying")
 ORPHAN_REASON = "control plane restarted during the build"
 
@@ -316,7 +319,7 @@ class Deployer:
                 self._locks[app_id] = lk
             return lk
 
-    def run_deploy(self, db: Database, deploy_id: int) -> None:
+    def run_deploy(self, db: Database, deploy_id: int, rebuild: bool = False) -> None:
         """Serialize deploys per app so concurrent deploys can't race the shared
         volume; different apps still deploy in parallel."""
         with db.session() as s:
@@ -325,7 +328,7 @@ class Deployer:
                 return
             app_id = d.app_id
         with self._lock_for(app_id):
-            self._run_deploy(db, deploy_id)
+            self._run_deploy(db, deploy_id, rebuild)
 
     @contextlib.contextmanager
     def exclusive(self, app_id: int) -> Iterator[bool]:
@@ -546,7 +549,7 @@ class Deployer:
                 pin.node = node
                 s.commit()
 
-    def _run_deploy(self, db: Database, deploy_id: int) -> None:
+    def _run_deploy(self, db: Database, deploy_id: int, rebuild: bool = False) -> None:
         """Execute a deploy end-to-end, updating the Deploy row as it goes."""
         with db.session() as s:
             deploy = s.get(Deploy, deploy_id)
@@ -645,6 +648,10 @@ class Deployer:
             if missing := [name for name in manifest.secrets if name not in provided]:
                 emit("[koyra] Warning: the manifest lists secrets that have no value: "
                      f"{', '.join(missing)}. The app starts without them. Set them on the Secrets tab.")
+            if public := sorted(k for k in secret_values if PUBLIC_NAME.match(k)):
+                emit(f"[koyra] Warning: {', '.join(public)}: the name says that the build puts this "
+                     "value in the page, but a secret is only there at run time, so the page gets "
+                     "nothing. Set it as an env var. Everyone can read it in the page.")
             # A pinned app is pinned because it keeps state on its node. More
             # than one copy would spread over nodes on its first deploy, then
             # all move to whichever node got recorded: refuse it before
@@ -723,20 +730,45 @@ class Deployer:
                 json.dumps(build_args, sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest()[:12]
             image = f"{base}:{commit[:12]}-{args_hash}"
-            # Skip the build only when this exact image (commit + build-args) was
-            # already built + pushed by a prior deploy: it's in the registry, so
-            # the redeploy is a pure swarm service deploy — no control-plane
-            # rebuild.
+            wanted = image
+            # The base image is a build input too: without it, a security update of
+            # the runtime image reaches no app until its next commit (#94).
+            on_runtime = not manifest.uses_dockerfile and manifest.runtime != "go"
+            if on_runtime:
+                base_id, problem = self.docker.image_id(self.settings.runtime_image)
+                if problem:
+                    print(f"[koyra] cannot pull {self.settings.runtime_image}: {problem}", file=sys.stderr)
+                    emit("[koyra] Warning: could not check for a newer base image; "
+                         "using the one on this node")
+                if base_id:
+                    image += f"-{base_id.removeprefix('sha256:')[:12]}"
+                # "Redeploy" of an old deploy must bring back what ran then, and fast.
+                if ref != commit:
+                    wanted = image
+            # Skip the build only when an image with these inputs was already built
+            # + pushed by a prior deploy: it's in the registry, so the redeploy is a
+            # pure swarm service deploy. The newest one, so a forced rebuild stays.
             with db.session() as s:
-                already_built = s.query(BuiltImage.id).filter(
-                    BuiltImage.app_id == app_id, BuiltImage.tag == image).first() is not None
-            if already_built:
+                built = s.query(BuiltImage.tag).filter(
+                    BuiltImage.app_id == app_id,
+                    (BuiltImage.tag == wanted)
+                    | BuiltImage.tag.startswith(f"{wanted}-", autoescape=True),
+                ).order_by(BuiltImage.id.desc()).first()
+            flags: tuple[str, ...] = ()
+            if rebuild:
+                # A new tag, or swarm and the wait below would not see a change.
+                image += f"-r{deploy_id}"
+                # The runtime image was pulled above, and may exist on this node only.
+                flags = ("--no-cache",) if on_runtime else ("--no-cache", "--pull")
+                emit("[koyra] rebuild: no cache, newest base image")
+            if built and not rebuild:
+                image = built.tag
                 emit(f"[koyra] {commit[:12]} (build {args_hash}) already in the "
                      "registry → reusing the image (no rebuild)")
             else:
                 try:
                     for line in self.docker.image_build(image, str(build_ctx), build_args,
-                                                        str(build_ctx / dockerfile)):
+                                                        str(build_ctx / dockerfile), flags):
                         build_log_lines.append(line)
                         emit(line)
                 except Exception:
