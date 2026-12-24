@@ -25,7 +25,7 @@ from koyracloud.cloudflare import Cloudflare
 from koyracloud.config import DEV_SESSION_SECRET as _DEV_SESSION_SECRET, Settings, get_settings
 from koyracloud.crypto import CryptoBox
 from koyracloud.db import Database
-from koyracloud.deployer import (ACTIVE_STATUSES, Deployer, _aware, fail_orphaned_deploys,
+from koyracloud.deployer import (ACTIVE_STATUSES, LIVE_IMAGE, Deployer, _aware, fail_orphaned_deploys,
                                  is_in_flight, snapshot_active_deploys)
 from koyracloud.docker_ctl import (LOG_CUT_NOTICE, CLIDockerControl, DockerControl,
                                    DockerUnavailable)
@@ -196,11 +196,10 @@ def create_app(
 
         Returns the new deploy id (caller schedules it after commit) or None.
         """
-        live = next((d for d in obj.deploys if d.status == "live"), None)
-        if live is None:
+        if not any(d.status == "live" for d in obj.deploys):
             return None
-        # With its image: a new route is no reason to change what runs.
-        dep = Deploy(app_id=obj.id, ref=obj.branch, status="pending", image=live.image)
+        # A new route is no reason to change what runs.
+        dep = Deploy(app_id=obj.id, ref=obj.branch, status="pending", image=LIVE_IMAGE)
         s.add(dep)
         s.flush()
         return dep.id

@@ -234,6 +234,10 @@ class _DeployLog:
 # Names that a build tool copies into the page.
 PUBLIC_NAME = re.compile(r"(VITE|NEXT_PUBLIC|REACT_APP|PUBLIC|GATSBY|EXPO_PUBLIC)_")
 
+# Deploy.image of a deploy that must keep the image that is live when it starts.
+# Not looked up when it is queued: a rebuild may go live in between.
+LIVE_IMAGE = "live"
+
 ACTIVE_STATUSES = ("pending", "building", "deploying")
 ORPHAN_REASON = "control plane restarted during the build"
 
@@ -559,6 +563,9 @@ class Deployer:
             app_id = app.id
             app_name, repo_url, ref = app.name, app.repo_url, deploy.ref
             rebuild, old_image = deploy.rebuild, deploy.image
+            if old_image == LIVE_IMAGE:
+                old_image = s.query(Deploy.image).filter_by(app_id=app_id, status="live").order_by(
+                    Deploy.id.desc()).limit(1).scalar() or ""
             env_overrides = {e.key: e.value for e in app.env_vars}
             manifest_path = env_overrides.pop(MANIFEST_ENV, None)
             secrets_error = ""      # raised below, where it fails the deploy

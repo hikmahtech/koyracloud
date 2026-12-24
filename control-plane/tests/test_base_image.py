@@ -6,7 +6,7 @@ from sqlalchemy import text
 
 from koyracloud import docker_ctl, scheduler
 from koyracloud.db import Database
-from koyracloud.deployer import fail_orphaned_deploys
+from koyracloud.deployer import LIVE_IMAGE, fail_orphaned_deploys
 from koyracloud.models import App, CronJob, Deploy
 
 SHA = "deadbeefcafef00dba5eba11c0ffee0011223344"
@@ -109,6 +109,18 @@ def test_deploys_from_before_the_columns_get_their_image(tmp_path):
         assert [d.image for d in s.query(Deploy).order_by(Deploy.id)] == [
             "r/a:deadbeefcafe-h1", "r/a:deadbeefcafe-h2", "", "", ""]
         assert not any(d.rebuild for d in s.query(Deploy))
+
+
+def test_a_domain_deploy_does_not_undo_a_rebuild_that_ran_before_it(deploy, env):
+    deploy()
+    with env["db"].session() as s:                  # queued while the rebuild runs
+        d = Deploy(app_id=deploy.app_id, ref="main", status="pending", image=LIVE_IMAGE)
+        s.add(d)
+        s.commit()
+        queued = d.id
+    rebuilt = deploy(rebuild=True)[0]
+    env["deployer"].run_deploy(env["db"], queued)
+    assert env["docker"].deployed[-1][1]["services"]["shop"]["image"] == rebuilt
 
 
 def test_a_new_domain_keeps_the_running_image(deploy, client, env):
