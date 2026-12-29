@@ -136,6 +136,11 @@ function PostFooter() {
 // Small wrapper so the SEO hook runs with the resolved post (keeps the early
 // return above hook-free and the rules-of-hooks happy).
 function SeoHead({ post, url, jsonLd }) {
-  useSeo({ title: `${post.title} — koyracloud`, description: post.description, canonical: url, jsonLd });
+  useSeo({
+    title: post.metaTitle || `${post.title} — koyracloud`,
+    description: post.metaDescription || post.description,
+    canonical: url,
+    jsonLd,
+  });
   return null;
 }

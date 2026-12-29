@@ -62,7 +62,7 @@ export function getRoutes(POSTS) {
     },
     {
       path: "/docs",
-      title: "koyracloud docs: deploy a repo with a .paas/app.yaml manifest",
+      title: "koyracloud docs: deploy a repo with .paas/app.yaml",
       description:
         "How to deploy on koyracloud: the .paas/app.yaml manifest, runtimes, build and start commands, secrets, persistent storage, custom domains, workers and cron.",
       canonical: `${SITE}/docs`,
@@ -94,8 +94,8 @@ export function getRoutes(POSTS) {
 
   const postRoutes = POSTS.map((p) => ({
     path: `/blog/${p.slug}`,
-    title: `${p.title} — koyracloud`,
-    description: p.description,
+    title: p.metaTitle || `${p.title} — koyracloud`,
+    description: p.metaDescription || p.description,
     canonical: `${SITE}/blog/${p.slug}`,
     ogType: "article",
     jsonLd: [

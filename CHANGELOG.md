@@ -43,6 +43,9 @@ track functional changes by theme rather than tagged semver releases. Newest fir
 - **Site and blog are easier to find and read** — titles match what people search for, the home page
   shows its FAQ, and every post links to related ones. Wrong examples and claims in the older posts
   are fixed: all manifests in them now parse (#172).
+- **Shorter search titles** — the docs page and five blog posts have titles under 60 characters and
+  descriptions under 160, so search results can show them whole. Headlines on the pages are the
+  same (#208).
 - **Smaller, safer control-plane image** — Python packages come from `uv.lock`, the versions CI
   tests. Base images are pinned by digest and the docker CLI is 29.10.2 (was 27.5.1). `curl` and
   `pip` are no longer in the image. A scan on 2026-12-23 found no known vulnerability with a fix
