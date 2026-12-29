@@ -33,13 +33,17 @@ export function mapPayloadDoc(d) {
 
 // When both have a post, the copy changed last is used: the local `updated` against
 // the day Payload saved its doc (`savedOn`, by slug). Payload wins a tie. Payload has
-// no `related`, so that always comes from the local entry. Newest first.
+// no `related`, `metaTitle` or `metaDescription`, so those always come from the local
+// entry. Newest first.
+const LOCAL_ONLY = ["related", "metaTitle", "metaDescription"];
+
 export function mergePosts(payloadPosts, local, savedOn = {}) {
   const bySlug = new Map(local.map((p) => [p.slug, p]));
   for (const p of payloadPosts) {
     const mine = bySlug.get(p.slug);
     if (mine?.updated && savedOn[p.slug] && mine.updated > savedOn[p.slug]) continue;
-    bySlug.set(p.slug, mine?.related ? { ...p, related: mine.related } : p);
+    const kept = LOCAL_ONLY.filter((k) => mine?.[k]).map((k) => [k, mine[k]]);
+    bySlug.set(p.slug, { ...p, ...Object.fromEntries(kept) });
   }
   return [...bySlug.values()].sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }

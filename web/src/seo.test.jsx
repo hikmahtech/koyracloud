@@ -14,6 +14,22 @@ describe("SEO routes", () => {
     }
   });
 
+  it("keeps the search titles and descriptions short enough to show whole", () => {
+    const paths = [
+      "/docs",
+      "/blog/you-dont-need-kubernetes",
+      "/blog/self-hosted-heroku-alternative",
+      "/blog/open-source-vercel-alternative",
+      "/blog/migrating-off-vercel",
+      "/blog/self-hosted-paas-docker-swarm",
+    ];
+    for (const path of paths) {
+      const r = routes.find((r) => r.path === path);
+      expect(r.title.length, `${path} title`).toBeLessThan(60);
+      expect(r.description.length, `${path} description`).toBeLessThan(160);
+    }
+  });
+
   it("marks up the landing FAQ only on /, and only questions the page shows", () => {
     const home = routes.find((r) => r.path === "/");
     expect(types(home)).toEqual(["SoftwareApplication", "FAQPage"]);

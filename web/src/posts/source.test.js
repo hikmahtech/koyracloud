@@ -62,4 +62,10 @@ describe("mapPayloadDoc", () => {
     expect(await title("2027-01-02T10:00:00.000Z")).toBe("cms");
     expect(await title(undefined)).toBe("cms");
   });
+
+  it("keeps the local search title and description when the Payload copy wins", async () => {
+    const mine = [{ slug: "a", title: "file", date: "2026-01-01", metaTitle: "mt", metaDescription: "md" }];
+    const r = await loadPosts({ env, fetchImpl: ok([doc({ slug: "a", title: "cms" })]), local: mine });
+    expect(r.posts[0]).toMatchObject({ title: "cms", metaTitle: "mt", metaDescription: "md" });
+  });
 });

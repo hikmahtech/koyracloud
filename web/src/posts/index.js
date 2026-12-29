@@ -3,7 +3,9 @@
 // SEO-controlled; the .md files are pure prose with no frontmatter or H1.
 // Optional per post: `updated` (YYYY-MM-DD, the day the text last changed; feeds
 // dateModified and the sitemap's lastmod) and `related` (slugs listed first under
-// "Related posts"; the newest other posts fill up to three).
+// "Related posts"; the newest other posts fill up to three). `metaTitle` (under 60
+// characters) and `metaDescription` (under 160) replace the <head> title and
+// description that search results show; the page itself keeps title/description.
 import swarmVsKubernetes from "./docker-swarm-vs-kubernetes-homelab.md?raw";
 import swarmVsK3s from "./docker-swarm-vs-k3s.md?raw";
 import swarmDead from "./is-docker-swarm-dead.md?raw";
@@ -75,6 +77,9 @@ export const POSTS = [
   {
     slug: "you-dont-need-kubernetes",
     title: "You don't need Kubernetes to self-host your apps",
+    metaTitle: "Self-hosting without Kubernetes: Swarm is enough",
+    metaDescription:
+      "You don't need Kubernetes to push a repo and get a URL. Why Docker Swarm plus a thin PaaS layer is enough machinery for a homelab.",
     description:
       "The push-a-repo-get-a-URL loop most people want doesn't require Kubernetes. Why Docker Swarm plus a thin PaaS layer is the right amount of machinery for a homelab.",
     date: "2026-06-26",
@@ -86,6 +91,9 @@ export const POSTS = [
   {
     slug: "migrating-off-vercel",
     title: "Self-hosting Next.js: migrating off Vercel, the honest version",
+    metaTitle: "Self-host Next.js: migrating off Vercel",
+    metaDescription:
+      "Moving Next.js off Vercel to your own hardware: the Dockerfile, the apex domain, and the build-env, pnpm and email traps that catch people.",
     description:
       "The two genuinely fiddly parts of moving Next.js to your own hardware — the Dockerfile and the apex domain — plus the build-env, pnpm, and email traps that bite everyone.",
     date: "2026-06-25",
@@ -97,6 +105,7 @@ export const POSTS = [
   {
     slug: "self-hosted-paas-docker-swarm",
     title: "Self-hosting a PaaS on your Docker Swarm",
+    metaTitle: "Self-hosted PaaS on Docker Swarm: what you get",
     description:
       "What a self-hosted PaaS actually is, why Docker Swarm is a sane base for one, and what you get over hand-rolling compose, Traefik and a registry yourself.",
     date: "2026-06-24",
@@ -108,6 +117,7 @@ export const POSTS = [
   {
     slug: "open-source-vercel-alternative",
     title: "An open-source Vercel alternative for your own hardware",
+    metaTitle: "Open-source, self-hosted Vercel alternative",
     description:
       "An open-source, self-hosted Vercel alternative: what you keep and what you give up when you run the git-push-to-URL loop on your own hardware.",
     date: "2026-06-20",
@@ -119,6 +129,7 @@ export const POSTS = [
   {
     slug: "self-hosted-heroku-alternative",
     title: "A self-hosted Heroku alternative: the same workflow on your own Swarm",
+    metaTitle: "Self-hosted Heroku alternative on Docker Swarm",
     description:
       "Procfiles, dynos, config vars, Scheduler and the Redis add-on — mapped onto an open-source, self-hosted Heroku alternative you run on your own Docker Swarm.",
     date: "2026-06-17",
