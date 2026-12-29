@@ -47,7 +47,7 @@ def test_prerendered_route_serves_directory_index(client):
     # — real server-side content + per-route title — not the bare SPA shell.
     r = client.get("/blog/self-hosted-paas-docker-swarm")
     assert r.status_code == 200
-    assert "<title>Self-hosting a PaaS on your Docker Swarm" in r.text
+    assert "<title>Self-hosted PaaS on Docker Swarm: what you get</title>" in r.text
     assert '"@type":"BlogPosting"' in r.text
 
 
